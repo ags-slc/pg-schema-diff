@@ -155,7 +155,9 @@ func Generate(
 		return Plan{}, fmt.Errorf("getting new schema: %w", err)
 	}
 
-	if partitions := partitionsWithPrivilegeChanges(currentSchema, newSchema); len(partitions) > 0 {
+	declaredSchema := newSchema
+	newSchema = withCurrentPartitionPrivileges(currentSchema, declaredSchema)
+	if partitions := tablesWithDifferentPrivileges(declaredSchema, newSchema); len(partitions) > 0 {
 		planOptions.logger.Warnf("privileges on partitions are not managed: the plan leaves the privileges of %d partition(s) "+
 			"as they are, although the target schema declares different ones: %s", len(partitions), summarizeNames(partitions))
 	}
@@ -188,7 +190,6 @@ func Generate(
 }
 
 func generateMigrationStatements(oldSchema, newSchema schema.Schema, planOptions *planOptions) ([]Statement, error) {
-	newSchema = withCurrentPartitionPrivileges(oldSchema, newSchema)
 	diff, _, err := buildSchemaDiff(oldSchema, newSchema)
 	if err != nil {
 		return nil, err
@@ -302,25 +303,21 @@ func schemaFromTempDb(ctx context.Context, db *tempdb.Database, plan *planOption
 // re-created as a partition gets its grants back.
 func withCurrentPartitionPrivileges(oldSchema, newSchema schema.Schema) schema.Schema {
 	oldTablesByName := buildSchemaObjByNameMap(oldSchema.Tables)
-	tables := make([]schema.Table, len(newSchema.Tables))
-	for i, t := range newSchema.Tables {
+	return mapTables(newSchema, func(t schema.Table) schema.Table {
 		if t.IsPartition() {
 			t.Privileges = oldTablesByName[t.GetName()].Privileges
 		}
-		tables[i] = t
-	}
-	newSchema.Tables = tables
-	return newSchema
+		return t
+	})
 }
 
-// partitionsWithPrivilegeChanges returns the names of the partitions in newSchema whose declared privileges differ
-// from the ones withCurrentPartitionPrivileges gives them.
-func partitionsWithPrivilegeChanges(oldSchema, newSchema schema.Schema) []string {
-	newSchema = newSchema.Normalize()
-	planned := withCurrentPartitionPrivileges(oldSchema.Normalize(), newSchema)
+// tablesWithDifferentPrivileges returns the names of the tables whose privileges differ between two versions of a
+// schema that hold the same tables in the same order.
+func tablesWithDifferentPrivileges(a, b schema.Schema) []string {
+	ignoreOrder := cmpopts.SortSlices(func(x, y schema.TablePrivilege) bool { return x.GetName() < y.GetName() })
 	var names []string
-	for i, t := range newSchema.Tables {
-		if !cmp.Equal(t.Privileges, planned.Tables[i].Privileges, cmpopts.EquateEmpty()) {
+	for i, t := range a.Tables {
+		if !cmp.Equal(t.Privileges, b.Tables[i].Privileges, ignoreOrder, cmpopts.EquateEmpty()) {
 			names = append(names, t.GetFQEscapedName())
 		}
 	}
@@ -352,13 +349,16 @@ func partitionCheckConstraintAndPolicyStatements(s schema.Schema) ([]Statement, 
 			}
 			statements = append(statements, stmts...)
 		}
-		psg := policySQLVertexGenerator{table: t}
+		psg, err := newPolicySQLVertexGenerator(nil, t)
+		if err != nil {
+			return nil, fmt.Errorf("creating policy sql vertex generator: %w", err)
+		}
 		for _, p := range t.Policies {
-			stmts, err := psg.Add(p)
+			partialGraph, err := psg.Add(p)
 			if err != nil {
 				return nil, fmt.Errorf("policy %s on %s: %w", p.EscapedName, t.GetFQEscapedName(), err)
 			}
-			statements = append(statements, stmts...)
+			statements = append(statements, partialGraph.statements()...)
 		}
 	}
 	return statements, nil
@@ -367,24 +367,28 @@ func partitionCheckConstraintAndPolicyStatements(s schema.Schema) ([]Statement, 
 // withoutPartitionCheckConstraintsAndPolicies returns a copy of the schema
 // with every partition's check constraints and policies cleared.
 func withoutPartitionCheckConstraintsAndPolicies(s schema.Schema) schema.Schema {
-	tables := make([]schema.Table, len(s.Tables))
-	for i, t := range s.Tables {
+	return mapTables(s, func(t schema.Table) schema.Table {
 		if t.IsPartition() {
 			t.CheckConstraints, t.Policies = nil, nil
 		}
-		tables[i] = t
-	}
-	s.Tables = tables
-	return s
+		return t
+	})
 }
 
 // clearTablePrivileges returns a copy of the schema with all table privileges cleared.
 // This is used during plan validation because privilege statements are skipped (roles don't exist in temp DB).
 func clearTablePrivileges(s schema.Schema) schema.Schema {
+	return mapTables(s, func(t schema.Table) schema.Table {
+		t.Privileges = nil
+		return t
+	})
+}
+
+// mapTables returns a copy of the schema with f applied to every table. The original schema is not modified.
+func mapTables(s schema.Schema, f func(schema.Table) schema.Table) schema.Schema {
 	tables := make([]schema.Table, len(s.Tables))
 	for i, t := range s.Tables {
-		t.Privileges = nil
-		tables[i] = t
+		tables[i] = f(t)
 	}
 	s.Tables = tables
 	return s

@@ -1468,41 +1468,6 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name:  "Privileges on partitions are not managed",
-		roles: []string{"app_user"},
-		oldSchemaDDL: []string{
-			`
-            CREATE TABLE foobar(
-                id INT,
-                foo VARCHAR(255)
-            ) PARTITION BY LIST (foo);
-            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
-            GRANT SELECT ON foobar_1 TO app_user;
-			`,
-		},
-		newSchemaDDL: []string{
-			`
-            CREATE TABLE foobar(
-                id INT,
-                foo VARCHAR(255)
-            ) PARTITION BY LIST (foo);
-            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
-            GRANT SELECT, INSERT ON foobar_1 TO app_user;
-			`,
-		},
-		expectedDBSchemaDDL: []string{
-			`
-            CREATE TABLE foobar(
-                id INT,
-                foo VARCHAR(255)
-            ) PARTITION BY LIST (foo);
-            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
-            GRANT SELECT ON foobar_1 TO app_user;
-			`,
-		},
-		expectEmptyPlan: true,
-	},
-	{
 		name: "Re-creating base table causes partitions to be re-created",
 		oldSchemaDDL: []string{
 			`

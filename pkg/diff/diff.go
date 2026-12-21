@@ -5,6 +5,8 @@ import (
 	"sort"
 
 	"github.com/ags-slc/pg-schema-diff/internal/schema"
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 )
 
 var ErrNotImplemented = fmt.Errorf("not implemented")
@@ -42,6 +44,20 @@ type (
 		Alters []Statement
 	}
 )
+
+// hasChanges reports a real change. diffLists records every name-matched pair as an alter, unchanged ones included,
+// so an alter counts only when its two sides differ.
+func (ld listDiff[S, D]) hasChanges() bool {
+	if len(ld.adds) > 0 || len(ld.deletes) > 0 {
+		return true
+	}
+	for _, a := range ld.alters {
+		if !cmp.Equal(a.GetOld(), a.GetNew(), cmpopts.EquateEmpty()) {
+			return true
+		}
+	}
+	return false
+}
 
 func (ld listDiff[S, D]) resolveToSQLGroupedByEffect(sqlGenerator sqlGenerator[S, D]) (sqlGroupedByEffect[S, D], error) {
 	var adds, deletes, alters []Statement
