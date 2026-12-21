@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -888,8 +889,12 @@ func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
 		if err != nil {
 			return nil, fmt.Errorf("generating add privilege statements for privilege %s: %w", privilege.GetName(), err)
 		}
-		// Remove hazards from statements since the table is brand new
-		stmts = append(stmts, stripMigrationHazards(addPrivilegeStmts...)...)
+		if !table.IsPartition() {
+			// Remove hazards from statements since the table is brand new. A partition keeps them: its privileges are
+			// carried over from the table it replaces, and the target schema might not declare them.
+			addPrivilegeStmts = stripMigrationHazards(addPrivilegeStmts...)
+		}
+		stmts = append(stmts, addPrivilegeStmts...)
 	}
 
 	return stmts, nil
@@ -1074,6 +1079,19 @@ func (t *tableSQLVertexGenerator) alterPartition(diff tableDiff) ([]Statement, e
 		// Policy diffing on individual partitions cannot be supported until where a SQL statement is generated is
 		// _independent_ of how it is ordered.
 		return nil, fmt.Errorf("policies on partitions: %w", ErrNotImplemented)
+	}
+	for _, colDiff := range diff.columnsDiff.alters {
+		if colDiff.old.Type == colDiff.new.Type && colDiff.old.Collation == colDiff.new.Collation {
+			continue
+		}
+		for _, policy := range diff.new.Policies {
+			// Postgres refuses to alter the type of a column that a policy references. The policy would have to be
+			// dropped and re-created around the parent's alter.
+			if slices.Contains(policy.Columns, colDiff.new.Name) {
+				return nil, fmt.Errorf("altering the type of column %s, which policy %s on a partition references: %w",
+					colDiff.new.Name, policy.EscapedName, ErrNotImplemented)
+			}
+		}
 	}
 
 	var alteredParentColumnsByName map[string]columnDiff

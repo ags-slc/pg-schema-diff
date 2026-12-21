@@ -1277,7 +1277,7 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
 		expectedPlanErrorIs: diff.ErrNotImplemented,
 	},
 	{
-		name: "Altering the type of a column that a partition's policy references fails validation",
+		name: "Altering the type of a column that a partition's policy references errors",
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -1298,7 +1298,8 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
             CREATE POLICY foobar_1_policy ON foobar_1 USING (id > 0);
 			`,
 		},
-		expectedPlanErrorContains: "cannot alter type of a column used in a policy definition",
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: "altering the type of column id",
 	},
 	{
 		name: "Altering the type of a column that a partition's check constraint references",
@@ -1375,7 +1376,10 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
             GRANT SELECT ON foobar_1 TO app_user;
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeDeletesData,
+			diff.MigrationHazardTypeAuthzUpdate,
+		},
 	},
 	{
 		name:  "Partition re-created under a new parent keeps privileges the target does not declare",
@@ -1399,7 +1403,10 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
             CREATE TABLE foobar_1 PARTITION OF foobar_new FOR VALUES IN ('foo_1');
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeDeletesData,
+			diff.MigrationHazardTypeAuthzUpdate,
+		},
 		expectedDBSchemaDDL: []string{
 			`
             CREATE TABLE foobar_new(
@@ -1410,6 +1417,58 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
             GRANT SELECT ON foobar_1 TO app_user;
 			`,
 		},
+	},
+	{
+		name: "Partition check constraint and policy that Postgres deparses differently once re-created",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_foo_check CHECK (foo IN ('foo_1', 'foo_2'));
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (foo IN ('foo_1', 'foo_2'));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255),
+                bar TEXT
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_foo_check CHECK (foo IN ('foo_1', 'foo_2'));
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (foo IN ('foo_1', 'foo_2'));
+			`,
+		},
+	},
+	{
+		name: "Altering a column of another table that a partition's policy references fails validation",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE other(id INT);
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (EXISTS (SELECT 1 FROM other WHERE other.id = 1));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE other(id BIGINT);
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (EXISTS (SELECT 1 FROM other WHERE other.id = 1));
+			`,
+		},
+		expectedPlanErrorContains: "cannot alter type of a column used in a policy definition",
 	},
 	{
 		name:  "Unchanged privileges on partitions",

@@ -28,6 +28,19 @@ func (suite *cmdTestSuite) TestDumpCmd() {
 				"name",
 			},
 		},
+		{
+			name: "dump database with privileges on a partition",
+			dynamicArgs: []dArgGenerator{
+				tempDsnDArg(suite.pgEngine, "dsn", []string{
+					"CREATE TABLE foobar(id INT) PARTITION BY LIST (id)",
+					"CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN (1)",
+					"GRANT SELECT ON foobar_1 TO PUBLIC",
+				}),
+			},
+			outputContains: []string{
+				`GRANT SELECT ON "public"."foobar_1" TO PUBLIC`,
+			},
+		},
 	} {
 		suite.Run(tc.name, func() {
 			suite.runCmdWithAssertions(runCmdWithAssertionsParams{

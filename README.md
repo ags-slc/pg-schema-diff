@@ -216,7 +216,7 @@ an object, it will be treated as a drop and an add
 whatever creates a partition usually grants on it too. If the target schema declares different privileges for a partition, a
 warning is logged; apply the `GRANT` or `REVOKE` yourself. A table that is re-created as a partition keeps the privileges it had
 - Adding, changing, or removing a partition's own check constraints or policies. Unchanged ones are supported, except check
-constraints that depend on user-defined functions
+constraints that depend on user-defined functions, and policies that reference a column whose type changes
 
 # Contributing
 This project is in its early stages. We appreciate all the feature/bug requests we receive, but we have limited cycles

@@ -61,7 +61,7 @@ func TestGenerateWarnsAboutPartitionPrivilegeChanges(t *testing.T) {
 			name:            "revoked in the target",
 			old:             []schema.Table{partition(1, selectGrant)},
 			new:             []schema.Table{partition(1)},
-			warningContains: `1 partition(s) as they are, although the target schema declares different ones: "public"."foobar_1"`,
+			warningContains: `1 partition(s) keep the privileges they have now, although the target schema declares different ones: "public"."foobar_1"`,
 		},
 		{
 			name:            "declared on a new partition",

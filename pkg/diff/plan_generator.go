@@ -38,6 +38,7 @@ type (
 		getSchemaOpts           []schema.GetSchemaOpt
 		randReader              io.Reader
 		noConcurrentIndexOps    bool
+		newPartitionPrivileges  bool
 	}
 
 	PlanOpt func(opts *planOptions)
@@ -115,6 +116,15 @@ func WithNoConcurrentIndexOps() PlanOpt {
 	}
 }
 
+// WithNewPartitionPrivileges creates new partitions with the privileges the target schema declares for them. By default,
+// privileges on partitions are not managed and a new partition gets none. Use this when the plan must reproduce the
+// target schema in full, e.g., to dump it.
+func WithNewPartitionPrivileges() PlanOpt {
+	return func(opts *planOptions) {
+		opts.newPartitionPrivileges = true
+	}
+}
+
 // Generate generates a migration plan to migrate the database to the target schema
 //
 // Parameters:
@@ -156,10 +166,10 @@ func Generate(
 	}
 
 	declaredSchema := newSchema
-	newSchema = withCurrentPartitionPrivileges(currentSchema, declaredSchema)
+	newSchema = withCurrentPartitionPrivileges(currentSchema, declaredSchema, planOptions.newPartitionPrivileges)
 	if partitions := tablesWithDifferentPrivileges(declaredSchema, newSchema); len(partitions) > 0 {
-		planOptions.logger.Warnf("privileges on partitions are not managed: the plan leaves the privileges of %d partition(s) "+
-			"as they are, although the target schema declares different ones: %s", len(partitions), summarizeNames(partitions))
+		planOptions.logger.Warnf("privileges on partitions are not managed: %d partition(s) keep the privileges they have now, "+
+			"although the target schema declares different ones: %s", len(partitions), summarizeNames(partitions))
 	}
 
 	statements, err := generateMigrationStatements(currentSchema, newSchema, planOptions)
@@ -246,7 +256,14 @@ func assertValidPlan(ctx context.Context,
 		return fmt.Errorf("fetching schema from migrated database: %w", err)
 	}
 
-	return assertMigratedSchemaMatchesTarget(migratedSchema, newSchema, planOptions)
+	// The plan has already refused any change to a partition's own check constraints and policies. Leave them out of the
+	// comparison, because Postgres can deparse a re-created expression differently than the original, e.g., an IN list
+	// on a varchar column.
+	return assertMigratedSchemaMatchesTarget(
+		withoutPartitionCheckConstraintsAndPolicies(migratedSchema),
+		withoutPartitionCheckConstraintsAndPolicies(newSchema),
+		planOptions,
+	)
 }
 
 func setMaxConnectionsIfNotSet(db *sql.DB, defaultMax int) {
@@ -300,12 +317,15 @@ func schemaFromTempDb(ctx context.Context, db *tempdb.Database, plan *planOption
 // has in oldSchema, or none if the table is new. Privileges on partitions are not managed: PostgreSQL does not carry
 // a parent's GRANT to its partitions, so whatever creates them -- pg_partman's inherit_privileges, a trigger, a
 // script -- owns their grants. An existing partition therefore never has a privilege diff, and a table that is
-// re-created as a partition gets its grants back.
-func withCurrentPartitionPrivileges(oldSchema, newSchema schema.Schema) schema.Schema {
+// re-created as a partition gets its grants back. If keepOnNewPartitions is set, a partition whose table is new keeps
+// the privileges newSchema declares.
+func withCurrentPartitionPrivileges(oldSchema, newSchema schema.Schema, keepOnNewPartitions bool) schema.Schema {
 	oldTablesByName := buildSchemaObjByNameMap(oldSchema.Tables)
 	return mapTables(newSchema, func(t schema.Table) schema.Table {
 		if t.IsPartition() {
-			t.Privileges = oldTablesByName[t.GetName()].Privileges
+			if oldTable, exists := oldTablesByName[t.GetName()]; exists || !keepOnNewPartitions {
+				t.Privileges = oldTable.Privileges
+			}
 		}
 		return t
 	})
