@@ -1277,6 +1277,141 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
 		expectedPlanErrorIs: diff.ErrNotImplemented,
 	},
 	{
+		name: "Altering the type of a column that a partition's policy references fails validation",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (id > 0);
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id BIGINT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (id > 0);
+			`,
+		},
+		expectedPlanErrorContains: "cannot alter type of a column used in a policy definition",
+	},
+	{
+		name: "Altering the type of a column that a partition's check constraint references",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_id_check CHECK (id > 0);
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id BIGINT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_id_check CHECK (id > 0);
+			`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
+			diff.MigrationHazardTypeImpactsDatabasePerformance,
+		},
+	},
+	{
+		name: "Unchanged check constraint that depends on a UDF on a partition errors",
+		oldSchemaDDL: []string{
+			`
+            CREATE FUNCTION ok(x INT) RETURNS BOOLEAN LANGUAGE SQL IMMUTABLE AS 'SELECT x > 0';
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_id_check CHECK (ok(id));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE FUNCTION ok(x INT) RETURNS BOOLEAN LANGUAGE SQL IMMUTABLE AS 'SELECT x > 5';
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_id_check CHECK (ok(id));
+			`,
+		},
+		expectedPlanErrorIs: diff.ErrNotImplemented,
+	},
+	{
+		name:  "Table re-created as a partition keeps its privileges",
+		roles: []string{"app_user"},
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar_1(
+                id INT,
+                foo VARCHAR(255)
+            );
+            GRANT SELECT ON foobar_1 TO app_user;
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            GRANT SELECT ON foobar_1 TO app_user;
+			`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
+	},
+	{
+		name:  "Partition re-created under a new parent keeps privileges the target does not declare",
+		roles: []string{"app_user"},
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            GRANT SELECT ON foobar_1 TO app_user;
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar_new(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar_new FOR VALUES IN ('foo_1');
+			`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
+		expectedDBSchemaDDL: []string{
+			`
+            CREATE TABLE foobar_new(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar_new FOR VALUES IN ('foo_1');
+            GRANT SELECT ON foobar_1 TO app_user;
+			`,
+		},
+	},
+	{
 		name:  "Unchanged privileges on partitions",
 		roles: []string{"app_user"},
 		oldSchemaDDL: []string{

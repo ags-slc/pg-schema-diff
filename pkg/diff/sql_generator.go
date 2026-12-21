@@ -1065,6 +1065,12 @@ func (t *tableSQLVertexGenerator) alterPartition(diff tableDiff) ([]Statement, e
 	if listChanged(diff.checkConstraintDiff) {
 		return nil, fmt.Errorf("check constraints on partitions: %w", ErrNotImplemented)
 	}
+	for _, con := range diff.new.CheckConstraints {
+		// Matches checkConstraintSQLVertexGenerator: check constraints are not re-validated if the UDF changes.
+		if len(con.DependsOnFunctions) > 0 {
+			return nil, fmt.Errorf("check constraints that depend on UDFs: %w", ErrNotImplemented)
+		}
+	}
 	if listChanged(diff.policiesDiff) {
 		// Policy diffing on individual partitions cannot be supported until where a SQL statement is generated is
 		// _independent_ of how it is ordered.
@@ -2852,9 +2858,8 @@ func columnIdentityTypeToModifier(val schema.ColumnIdentityType) (string, error)
 }
 
 // listChanged reports a real change in a list diff. diffLists records every
-// name-matched pair as an alter -- unchanged ones included -- so isEmpty() is
-// false whenever both sides hold the same element; an alter counts only when
-// its two sides differ.
+// name-matched pair as an alter, unchanged ones included, so an alter counts
+// only when its two sides differ.
 func listChanged[S schema.Object, D interface {
 	GetOld() S
 	GetNew() S

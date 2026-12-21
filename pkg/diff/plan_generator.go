@@ -11,6 +11,8 @@ import (
 
 	"github.com/ags-slc/pg-schema-diff/internal/schema"
 	externalschema "github.com/ags-slc/pg-schema-diff/pkg/schema"
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	_ "github.com/jackc/pgx/v4/stdlib"
 	"github.com/kr/pretty"
 
@@ -153,6 +155,11 @@ func Generate(
 		return Plan{}, fmt.Errorf("getting new schema: %w", err)
 	}
 
+	if partitions := partitionsWithPrivilegeChanges(currentSchema, newSchema); len(partitions) > 0 {
+		planOptions.logger.Warnf("privileges on partitions are not managed: the plan leaves the privileges of %d partition(s) "+
+			"as they are, although the target schema declares different ones: %s", len(partitions), summarizeNames(partitions))
+	}
+
 	statements, err := generateMigrationStatements(currentSchema, newSchema, planOptions)
 	if err != nil {
 		return Plan{}, fmt.Errorf("generating plan statements: %w", err)
@@ -181,7 +188,7 @@ func Generate(
 }
 
 func generateMigrationStatements(oldSchema, newSchema schema.Schema, planOptions *planOptions) ([]Statement, error) {
-	oldSchema, newSchema = withoutPartitionPrivileges(oldSchema), withoutPartitionPrivileges(newSchema)
+	newSchema = withCurrentPartitionPrivileges(oldSchema, newSchema)
 	diff, _, err := buildSchemaDiff(oldSchema, newSchema)
 	if err != nil {
 		return nil, err
@@ -225,11 +232,6 @@ func assertValidPlan(ctx context.Context,
 	// on the database.
 	setMaxConnectionsIfNotSet(tempDb.ConnPool, tempDbMaxConnections)
 
-	// A partition's own check constraints and policies cannot be built from
-	// scratch -- Add refuses them -- and the plan has already refused any change
-	// to them, so they are identical on both sides. Leave them out of the
-	// rebuild and of the comparison.
-	currentSchema, newSchema = withoutPartitionCheckConstraintsAndPolicies(currentSchema), withoutPartitionCheckConstraintsAndPolicies(newSchema)
 	if err := setSchemaForEmptyDatabase(ctx, tempDb, currentSchema, planOptions); err != nil {
 		return fmt.Errorf("inserting schema in temporary database: %w", err)
 	}
@@ -243,7 +245,7 @@ func assertValidPlan(ctx context.Context,
 		return fmt.Errorf("fetching schema from migrated database: %w", err)
 	}
 
-	return assertMigratedSchemaMatchesTarget(withoutPartitionCheckConstraintsAndPolicies(migratedSchema), newSchema, planOptions)
+	return assertMigratedSchemaMatchesTarget(migratedSchema, newSchema, planOptions)
 }
 
 func setMaxConnectionsIfNotSet(db *sql.DB, defaultMax int) {
@@ -271,10 +273,18 @@ func setSchemaForEmptyDatabase(ctx context.Context, emptyDb *tempdb.Database, ta
 		return fmt.Errorf("getting schema from empty database: %w", err)
 	}
 
-	statements, err := generateMigrationStatements(startingSchema, targetSchema, &planOptions{})
+	// A partition cannot be added with check constraints or policies of its own, so create them once the rest of
+	// the schema exists. They must be present: a migration can conflict with them, e.g., by altering the type of a
+	// column that a policy references.
+	statements, err := generateMigrationStatements(startingSchema, withoutPartitionCheckConstraintsAndPolicies(targetSchema), &planOptions{})
 	if err != nil {
 		return fmt.Errorf("building schema diff: %w", err)
 	}
+	partitionStatements, err := partitionCheckConstraintAndPolicyStatements(targetSchema)
+	if err != nil {
+		return fmt.Errorf("building partition check constraints and policies: %w", err)
+	}
+	statements = append(statements, partitionStatements...)
 	if err := executeStatementsIgnoreTimeouts(ctx, emptyDb.ConnPool, statements); err != nil {
 		return fmt.Errorf("executing statements: %w\n%# v", err, pretty.Formatter(statements))
 	}
@@ -285,22 +295,73 @@ func schemaFromTempDb(ctx context.Context, db *tempdb.Database, plan *planOption
 	return schema.GetSchema(ctx, db.ConnPool, append(plan.getSchemaOpts, db.ExcludeMetadataOptions...)...)
 }
 
-// withoutPartitionPrivileges returns a copy of the schema with the privileges
-// of every partition cleared. Privileges on partitions are not managed:
-// PostgreSQL does not carry a parent's GRANT to its partitions, so whatever
-// creates them -- pg_partman's inherit_privileges, a trigger, a script -- owns
-// their grants. Clearing them on both sides means a partition's grants never
-// appear in a plan and never block one.
-func withoutPartitionPrivileges(s schema.Schema) schema.Schema {
-	tables := make([]schema.Table, len(s.Tables))
-	for i, t := range s.Tables {
+// withCurrentPartitionPrivileges returns a copy of newSchema in which every partition has the privileges its table
+// has in oldSchema, or none if the table is new. Privileges on partitions are not managed: PostgreSQL does not carry
+// a parent's GRANT to its partitions, so whatever creates them -- pg_partman's inherit_privileges, a trigger, a
+// script -- owns their grants. An existing partition therefore never has a privilege diff, and a table that is
+// re-created as a partition gets its grants back.
+func withCurrentPartitionPrivileges(oldSchema, newSchema schema.Schema) schema.Schema {
+	oldTablesByName := buildSchemaObjByNameMap(oldSchema.Tables)
+	tables := make([]schema.Table, len(newSchema.Tables))
+	for i, t := range newSchema.Tables {
 		if t.IsPartition() {
-			t.Privileges = nil
+			t.Privileges = oldTablesByName[t.GetName()].Privileges
 		}
 		tables[i] = t
 	}
-	s.Tables = tables
-	return s
+	newSchema.Tables = tables
+	return newSchema
+}
+
+// partitionsWithPrivilegeChanges returns the names of the partitions in newSchema whose declared privileges differ
+// from the ones withCurrentPartitionPrivileges gives them.
+func partitionsWithPrivilegeChanges(oldSchema, newSchema schema.Schema) []string {
+	newSchema = newSchema.Normalize()
+	planned := withCurrentPartitionPrivileges(oldSchema.Normalize(), newSchema)
+	var names []string
+	for i, t := range newSchema.Tables {
+		if !cmp.Equal(t.Privileges, planned.Tables[i].Privileges, cmpopts.EquateEmpty()) {
+			names = append(names, t.GetFQEscapedName())
+		}
+	}
+	return names
+}
+
+// summarizeNames joins names, eliding all but the first few. A table can have hundreds of partitions.
+func summarizeNames(names []string) string {
+	const maxNames = 5
+	if len(names) <= maxNames {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s, and %d more", strings.Join(names[:maxNames], ", "), len(names)-maxNames)
+}
+
+// partitionCheckConstraintAndPolicyStatements returns the statements that create the check constraints and policies
+// that belong to partitions themselves.
+func partitionCheckConstraintAndPolicyStatements(s schema.Schema) ([]Statement, error) {
+	var statements []Statement
+	for _, t := range s.Tables {
+		if !t.IsPartition() {
+			continue
+		}
+		csg := checkConstraintSQLVertexGenerator{tableName: t.SchemaQualifiedName, isNewTable: true}
+		for _, c := range t.CheckConstraints {
+			stmts, err := csg.Add(c)
+			if err != nil {
+				return nil, fmt.Errorf("check constraint %s on %s: %w", c.Name, t.GetFQEscapedName(), err)
+			}
+			statements = append(statements, stmts...)
+		}
+		psg := policySQLVertexGenerator{table: t}
+		for _, p := range t.Policies {
+			stmts, err := psg.Add(p)
+			if err != nil {
+				return nil, fmt.Errorf("policy %s on %s: %w", p.EscapedName, t.GetFQEscapedName(), err)
+			}
+			statements = append(statements, stmts...)
+		}
+	}
+	return statements, nil
 }
 
 // withoutPartitionCheckConstraintsAndPolicies returns a copy of the schema

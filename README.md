@@ -120,11 +120,11 @@ brew install pg-schema-diff
 ```
 Go toolchain:
 ```bash
-go install github.com/ags-slc/pg-schema-diff/cmd/pg-schema-diff@latest
+go install github.com/ags-slc/pg-schema-diff/cmd/pg-schema-diff@main
 ```
 ## Library
 ```bash
-go get -u github.com/ags-slc/pg-schema-diff@latest
+go get github.com/ags-slc/pg-schema-diff@main
 ```
 # Using CLI
 ## 1. Apply schema to fresh database
@@ -212,6 +212,11 @@ An abridged list of unsupported migrations:
 - Types (Only enums are currently supported)
 - Renaming. The diffing library relies on names to identify the old and new versions of a table, index, etc. If you rename
 an object, it will be treated as a drop and an add
+- Privileges on partitions. They are never changed, because PostgreSQL does not carry a parent's `GRANT` to its partitions and
+whatever creates a partition usually grants on it too. If the target schema declares different privileges for a partition, a
+warning is logged; apply the `GRANT` or `REVOKE` yourself. A table that is re-created as a partition keeps the privileges it had
+- Adding, changing, or removing a partition's own check constraints or policies. Unchanged ones are supported, except check
+constraints that depend on user-defined functions
 
 # Contributing
 This project is in its early stages. We appreciate all the feature/bug requests we receive, but we have limited cycles
