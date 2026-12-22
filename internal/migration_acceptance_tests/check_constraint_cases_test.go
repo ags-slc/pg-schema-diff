@@ -670,6 +670,28 @@ var checkConstraintCases = []acceptanceTestCase{
 			`ALTER TABLE "public"."foobar" VALIDATE CONSTRAINT "foobar_check"`,
 		},
 	},
+	{
+		// The plan re-creates the check constraint from the target schema's expression, which Postgres deparses
+		// differently, so the next plan would re-create it again.
+		name: "Re-creating a check constraint that Postgres deparses differently once re-created errors",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('x', 'y'));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('x', 'y')) NO INHERIT;
+			`,
+		},
+		expectedPlanErrorContains: "validating plan failed",
+	},
 }
 
 func TestCheckConstraintTestCases(t *testing.T) {

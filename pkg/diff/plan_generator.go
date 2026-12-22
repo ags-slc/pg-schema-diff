@@ -335,10 +335,14 @@ func withCurrentPartitionPrivileges(oldSchema, newSchema schema.Schema) schema.S
 // Postgres does not always deparse a re-created expression the way it deparsed the original. An IN list on a varchar
 // column, for example, deparses as an array cast to text[] the first time and as an array of casts once re-created.
 // So an untouched expression in the migrated database can differ from the target schema only because validation
-// re-created it. An expression is untouched if it is the same in the current and target schemas, the plan does not
-// re-create its check constraint or policy, and no column it references changes type or collation. The rest of the
-// object can still change, e.g., by validating a check constraint or altering the roles of a policy. Expressions the
-// plan adds or changes are compared as the target schema declares them.
+// re-created it.
+//
+// An expression is untouched if it is the same in the current and target schemas, the plan alters its check
+// constraint or policy in place, and no column it references changes type or collation. The rest of the object can
+// still change, e.g., by validating a check constraint or altering the roles of a policy. Whether the plan alters an
+// object in place or re-creates it is decided by the same diff that generates the plan. An object the plan re-creates,
+// on its own or with its table, is created from the target schema's expression, which Postgres can deparse
+// differently, so it is compared as the target schema declares it: the next plan would otherwise re-create it again.
 func withRebuiltUntouchedExpressions(currentSchema, rebuiltSchema, targetSchema schema.Schema) schema.Schema {
 	currentTablesByName := buildSchemaObjByNameMap(currentSchema.Tables)
 	rebuiltTablesByName := buildSchemaObjByNameMap(rebuiltSchema.Tables)
@@ -351,46 +355,58 @@ func withRebuiltUntouchedExpressions(currentSchema, rebuiltSchema, targetSchema 
 		if !ok {
 			return t
 		}
+		tableDiff, requiresRecreation, err := buildTableDiff(currentTable, t, 0, 0)
+		if err != nil || requiresRecreation {
+			return t
+		}
+
 		retypedColumns := make(map[string]bool)
-		currentColumnsByName := buildSchemaObjByNameMap(currentTable.Columns)
-		for _, col := range t.Columns {
-			if currentCol, ok := currentColumnsByName[col.Name]; ok &&
-				(currentCol.Type != col.Type || currentCol.Collation != col.Collation) {
-				retypedColumns[col.Name] = true
+		for _, colDiff := range tableDiff.columnsDiff.alters {
+			if colDiff.old.Type != colDiff.new.Type || colDiff.old.Collation != colDiff.new.Collation {
+				retypedColumns[colDiff.new.Name] = true
 			}
 		}
 		referencesRetypedColumn := func(columns []string) bool {
 			return slices.ContainsFunc(columns, func(c string) bool { return retypedColumns[c] })
 		}
 
-		currentChecksByName := buildSchemaObjByNameMap(currentTable.CheckConstraints)
 		rebuiltChecksByName := buildSchemaObjByNameMap(rebuiltTable.CheckConstraints)
+		untouchedCheckExpressions := make(map[string]string)
+		for _, conDiff := range tableDiff.checkConstraintDiff.alters {
+			rebuiltCon, ok := rebuiltChecksByName[conDiff.new.Name]
+			if ok && conDiff.old.Expression == conDiff.new.Expression && !referencesRetypedColumn(conDiff.new.KeyColumns) {
+				untouchedCheckExpressions[conDiff.new.Name] = rebuiltCon.Expression
+			}
+		}
 		checks := make([]schema.CheckConstraint, len(t.CheckConstraints))
 		for i, con := range t.CheckConstraints {
-			currentCon, isCurrent := currentChecksByName[con.Name]
-			rebuiltCon, isRebuilt := rebuiltChecksByName[con.Name]
-			isRecreated := currentCon.IsInheritable != con.IsInheritable || (currentCon.IsValid && !con.IsValid)
-			if isCurrent && isRebuilt && !isRecreated && currentCon.Expression == con.Expression && !referencesRetypedColumn(con.KeyColumns) {
-				con.Expression = rebuiltCon.Expression
+			if expression, ok := untouchedCheckExpressions[con.Name]; ok {
+				con.Expression = expression
 			}
 			checks[i] = con
 		}
 		t.CheckConstraints = checks
 
-		currentPoliciesByName := buildSchemaObjByNameMap(currentTable.Policies)
 		rebuiltPoliciesByName := buildSchemaObjByNameMap(rebuiltTable.Policies)
+		untouchedPolicies := make(map[string]schema.Policy)
+		for _, policyDiff := range tableDiff.policiesDiff.alters {
+			rebuiltPolicy, ok := rebuiltPoliciesByName[policyDiff.new.EscapedName]
+			if !ok || referencesRetypedColumn(policyDiff.new.Columns) {
+				continue
+			}
+			policy := policyDiff.new
+			if policyDiff.old.UsingExpression == policy.UsingExpression {
+				policy.UsingExpression = rebuiltPolicy.UsingExpression
+			}
+			if policyDiff.old.CheckExpression == policy.CheckExpression {
+				policy.CheckExpression = rebuiltPolicy.CheckExpression
+			}
+			untouchedPolicies[policy.EscapedName] = policy
+		}
 		policies := make([]schema.Policy, len(t.Policies))
 		for i, policy := range t.Policies {
-			currentPolicy, isCurrent := currentPoliciesByName[policy.EscapedName]
-			rebuiltPolicy, isRebuilt := rebuiltPoliciesByName[policy.EscapedName]
-			isRecreated := currentPolicy.IsPermissive != policy.IsPermissive || currentPolicy.Cmd != policy.Cmd
-			if isCurrent && isRebuilt && !isRecreated && !referencesRetypedColumn(policy.Columns) {
-				if currentPolicy.UsingExpression == policy.UsingExpression {
-					policy.UsingExpression = rebuiltPolicy.UsingExpression
-				}
-				if currentPolicy.CheckExpression == policy.CheckExpression {
-					policy.CheckExpression = rebuiltPolicy.CheckExpression
-				}
+			if untouchedPolicy, ok := untouchedPolicies[policy.EscapedName]; ok {
+				policy = untouchedPolicy
 			}
 			policies[i] = policy
 		}

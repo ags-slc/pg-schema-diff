@@ -1659,6 +1659,30 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
 			`,
 		},
 	},
+	{
+		// The plan re-creates the table, and with it the check constraint and policy, from the target schema's
+		// expressions, which Postgres deparses differently, so the next plan would re-create them again.
+		name: "Re-creating a table with a check constraint and policy that Postgres deparses differently once re-created errors",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('x', 'y'));
+            CREATE POLICY foobar_policy ON foobar USING (foo IN ('x', 'y'));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('x', 'y'));
+            CREATE POLICY foobar_policy ON foobar USING (foo IN ('x', 'y'));
+			`,
+		},
+		expectedPlanErrorContains: "validating plan failed",
+	},
 }
 
 func TestPartitionedTableTestCases(t *testing.T) {

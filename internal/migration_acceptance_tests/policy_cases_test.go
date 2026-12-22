@@ -781,6 +781,50 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 			diff.MigrationHazardTypeAuthzUpdate,
 		},
 	},
+	{
+		// The plan re-creates the policy from the target schema's expression, which Postgres deparses differently,
+		// so the next plan would re-create it again.
+		name: "Re-creating a policy that Postgres deparses differently once re-created errors",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            CREATE POLICY foobar_policy ON foobar USING (foo IN ('x', 'y'));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            CREATE POLICY foobar_policy ON foobar FOR SELECT USING (foo IN ('x', 'y'));
+			`,
+		},
+		expectedPlanErrorContains: "validating plan failed",
+	},
+	{
+		// Removing the USING expression re-creates the policy, so its WITH CHECK expression is created from the
+		// target schema's expression too.
+		name: "Removing the USING expression of a policy whose WITH CHECK expression Postgres deparses differently once re-created errors",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            CREATE POLICY foobar_policy ON foobar USING (true) WITH CHECK (foo IN ('x', 'y'));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            CREATE POLICY foobar_policy ON foobar WITH CHECK (foo IN ('x', 'y'));
+			`,
+		},
+		expectedPlanErrorContains: "validating plan failed",
+	},
 }
 
 func TestPolicyCases(t *testing.T) {
