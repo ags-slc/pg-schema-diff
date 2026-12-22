@@ -171,6 +171,11 @@ func Generate(
 		newSchema = withCurrentPartitionPrivileges(currentSchema, newSchema)
 	}
 
+	newSchema, err = withCurrentEquivalentExpressions(ctx, currentSchema, newSchema, planOptions)
+	if err != nil {
+		return Plan{}, fmt.Errorf("comparing check constraint and policy expressions: %w", err)
+	}
+
 	statements, err := generateMigrationStatements(currentSchema, newSchema, planOptions)
 	if err != nil {
 		return Plan{}, fmt.Errorf("generating plan statements: %w", err)
