@@ -221,7 +221,8 @@ var privilegeAcceptanceTestCases = []acceptanceTestCase{
 				GRANT SELECT ON foobar_1 TO app_user;
 			`,
 		},
-		expectedPlanErrorIs: diff.ErrNotImplemented,
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: "WithIgnorePartitionPrivileges",
 	},
 	{
 		name:  "Revoke privilege on existing partition (not implemented)",

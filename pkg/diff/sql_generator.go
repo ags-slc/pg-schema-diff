@@ -805,13 +805,20 @@ func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
 			return nil, fmt.Errorf("partitioned partitions: %w", ErrNotImplemented)
 		}
 		if len(table.CheckConstraints) > 0 {
-			return nil, fmt.Errorf("check constraints on partitions: %w", ErrNotImplemented)
+			return nil, fmt.Errorf("adding a partition with check constraints of its own (%s): %w",
+				strings.Join(objNames(table.CheckConstraints), ", "), ErrNotImplemented)
 		}
 		if len(table.Policies) > 0 {
-			return nil, fmt.Errorf("policies on partitions: %w", ErrNotImplemented)
+			return nil, fmt.Errorf("adding a partition with policies of its own (%s): %w",
+				strings.Join(objNames(table.Policies), ", "), ErrNotImplemented)
 		}
 		if len(table.Privileges) > 0 {
-			return nil, fmt.Errorf("privileges on partitions: %w", ErrNotImplemented)
+			names := strings.Join(objNames(table.Privileges), ", ")
+			if _, isRecreated := t.deletedTablesByName[table.GetName()]; isRecreated {
+				return nil, fmt.Errorf("re-creating a table that has privileges as a partition (%s): %w", names, ErrNotImplemented)
+			}
+			return nil, fmt.Errorf("adding a partition with privileges (%s); use WithIgnorePartitionPrivileges "+
+				"if they are granted outside the schema: %w", names, ErrNotImplemented)
 		}
 		// We attach the partitions separately. So the partition must have all the same check constraints
 		// as the original table
@@ -1065,8 +1072,8 @@ func (t *tableSQLVertexGenerator) alterPartition(diff tableDiff) ([]Statement, e
 	if diff.old.ForValues != diff.new.ForValues {
 		return nil, fmt.Errorf("altering partition FOR VALUES: %w", ErrNotImplemented)
 	}
-	if diff.checkConstraintDiff.hasChanges() {
-		return nil, fmt.Errorf("check constraints on partitions: %w", ErrNotImplemented)
+	if names := diff.checkConstraintDiff.changedNames(); len(names) > 0 {
+		return nil, fmt.Errorf("changing check constraints on a partition (%s): %w", strings.Join(names, ", "), ErrNotImplemented)
 	}
 	for _, con := range diff.new.CheckConstraints {
 		// Matches checkConstraintSQLVertexGenerator: check constraints are not re-validated if the UDF changes.
@@ -1074,15 +1081,16 @@ func (t *tableSQLVertexGenerator) alterPartition(diff tableDiff) ([]Statement, e
 			return nil, fmt.Errorf("check constraints that depend on UDFs: %w", ErrNotImplemented)
 		}
 	}
-	if diff.policiesDiff.hasChanges() {
+	if names := diff.policiesDiff.changedNames(); len(names) > 0 {
 		// Policy diffing on individual partitions cannot be supported until where a SQL statement is generated is
 		// _independent_ of how it is ordered.
-		return nil, fmt.Errorf("policies on partitions: %w", ErrNotImplemented)
+		return nil, fmt.Errorf("changing policies on a partition (%s): %w", strings.Join(names, ", "), ErrNotImplemented)
 	}
-	if diff.privilegesDiff.hasChanges() {
+	if names := diff.privilegesDiff.changedNames(); len(names) > 0 {
 		// Privilege diffing on individual partitions cannot be supported until where a SQL statement is generated is
 		// _independent_ of how it is ordered.
-		return nil, fmt.Errorf("privileges on partitions: %w", ErrNotImplemented)
+		return nil, fmt.Errorf("changing privileges on a partition (%s); use WithIgnorePartitionPrivileges "+
+			"if they are granted outside the schema: %w", strings.Join(names, ", "), ErrNotImplemented)
 	}
 	for _, colDiff := range diff.columnsDiff.alters {
 		if colDiff.old.Type == colDiff.new.Type && colDiff.old.Collation == colDiff.new.Collation {

@@ -2,6 +2,7 @@ package diff
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/ags-slc/pg-schema-diff/internal/schema"
@@ -45,18 +46,26 @@ type (
 	}
 )
 
-// hasChanges reports a real change. diffLists records every name-matched pair as an alter, unchanged ones included,
-// so an alter counts only when its two sides differ.
-func (ld listDiff[S, D]) hasChanges() bool {
-	if len(ld.adds) > 0 || len(ld.deletes) > 0 {
-		return true
-	}
+// changedNames returns the sorted names of the objects that really change. diffLists records every name-matched pair as
+// an alter, unchanged ones included, so an alter counts only when its two sides differ.
+func (ld listDiff[S, D]) changedNames() []string {
+	names := append(objNames(ld.adds), objNames(ld.deletes)...)
 	for _, a := range ld.alters {
 		if !cmp.Equal(a.GetOld(), a.GetNew(), cmpopts.EquateEmpty()) {
-			return true
+			names = append(names, a.GetNew().GetName())
 		}
 	}
-	return false
+	slices.Sort(names)
+	// A re-created object is both an add and a delete.
+	return slices.Compact(names)
+}
+
+func objNames[S schema.Object](objs []S) []string {
+	var names []string
+	for _, o := range objs {
+		names = append(names, o.GetName())
+	}
+	return names
 }
 
 func (ld listDiff[S, D]) resolveToSQLGroupedByEffect(sqlGenerator sqlGenerator[S, D]) (sqlGroupedByEffect[S, D], error) {
