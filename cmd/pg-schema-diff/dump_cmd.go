@@ -84,7 +84,6 @@ func generateDump(ctx context.Context, params generateDumpParams) (diff.Plan, er
 		diff.WithExcludeSchemas(params.excludeSchemas...),
 		diff.WithDoNotValidatePlan(),
 		diff.WithNoConcurrentIndexOps(),
-		diff.WithNewPartitionPrivileges(),
 	)
 	if err != nil {
 		return diff.Plan{}, fmt.Errorf("generating plan: %w", err)

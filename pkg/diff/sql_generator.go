@@ -810,6 +810,9 @@ func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
 		if len(table.Policies) > 0 {
 			return nil, fmt.Errorf("policies on partitions: %w", ErrNotImplemented)
 		}
+		if len(table.Privileges) > 0 {
+			return nil, fmt.Errorf("privileges on partitions: %w", ErrNotImplemented)
+		}
 		// We attach the partitions separately. So the partition must have all the same check constraints
 		// as the original table
 		table.CheckConstraints = append(table.CheckConstraints, t.tablesInNewSchemaByName[table.ParentTable.GetName()].CheckConstraints...)
@@ -889,12 +892,8 @@ func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
 		if err != nil {
 			return nil, fmt.Errorf("generating add privilege statements for privilege %s: %w", privilege.GetName(), err)
 		}
-		if !table.IsPartition() {
-			// Remove hazards from statements since the table is brand new. A partition keeps them: its privileges are
-			// carried over from the table it replaces, and the target schema might not declare them.
-			addPrivilegeStmts = stripMigrationHazards(addPrivilegeStmts...)
-		}
-		stmts = append(stmts, addPrivilegeStmts...)
+		// Remove hazards from statements since the table is brand new
+		stmts = append(stmts, stripMigrationHazards(addPrivilegeStmts...)...)
 	}
 
 	return stmts, nil
@@ -1079,6 +1078,11 @@ func (t *tableSQLVertexGenerator) alterPartition(diff tableDiff) ([]Statement, e
 		// Policy diffing on individual partitions cannot be supported until where a SQL statement is generated is
 		// _independent_ of how it is ordered.
 		return nil, fmt.Errorf("policies on partitions: %w", ErrNotImplemented)
+	}
+	if diff.privilegesDiff.hasChanges() {
+		// Privilege diffing on individual partitions cannot be supported until where a SQL statement is generated is
+		// _independent_ of how it is ordered.
+		return nil, fmt.Errorf("privileges on partitions: %w", ErrNotImplemented)
 	}
 	for _, colDiff := range diff.columnsDiff.alters {
 		if colDiff.old.Type == colDiff.new.Type && colDiff.old.Collation == colDiff.new.Collation {

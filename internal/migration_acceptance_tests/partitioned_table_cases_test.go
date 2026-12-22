@@ -1355,7 +1355,7 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
 		expectedPlanErrorIs: diff.ErrNotImplemented,
 	},
 	{
-		name:  "Table re-created as a partition keeps its privileges",
+		name:  "Table re-created as a partition with privileges errors",
 		roles: []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
@@ -1376,47 +1376,7 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
             GRANT SELECT ON foobar_1 TO app_user;
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-			diff.MigrationHazardTypeAuthzUpdate,
-		},
-	},
-	{
-		name:  "Partition re-created under a new parent keeps privileges the target does not declare",
-		roles: []string{"app_user"},
-		oldSchemaDDL: []string{
-			`
-            CREATE TABLE foobar(
-                id INT,
-                foo VARCHAR(255)
-            ) PARTITION BY LIST (foo);
-            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
-            GRANT SELECT ON foobar_1 TO app_user;
-			`,
-		},
-		newSchemaDDL: []string{
-			`
-            CREATE TABLE foobar_new(
-                id INT,
-                foo VARCHAR(255)
-            ) PARTITION BY LIST (foo);
-            CREATE TABLE foobar_1 PARTITION OF foobar_new FOR VALUES IN ('foo_1');
-			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-			diff.MigrationHazardTypeAuthzUpdate,
-		},
-		expectedDBSchemaDDL: []string{
-			`
-            CREATE TABLE foobar_new(
-                id INT,
-                foo VARCHAR(255)
-            ) PARTITION BY LIST (foo);
-            CREATE TABLE foobar_1 PARTITION OF foobar_new FOR VALUES IN ('foo_1');
-            GRANT SELECT ON foobar_1 TO app_user;
-			`,
-		},
+		expectedPlanErrorIs: diff.ErrNotImplemented,
 	},
 	{
 		name: "Partition check constraint and policy that Postgres deparses differently once re-created",

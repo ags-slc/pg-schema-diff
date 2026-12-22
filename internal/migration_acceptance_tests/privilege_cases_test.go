@@ -181,7 +181,7 @@ var privilegeAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name:  "Privilege on new partition is not managed",
+		name:  "Privilege on new partition (not implemented)",
 		roles: []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
@@ -199,6 +199,74 @@ var privilegeAcceptanceTestCases = []acceptanceTestCase{
 				GRANT SELECT ON foobar_1 TO app_user;
 			`,
 		},
+		expectedPlanErrorIs: diff.ErrNotImplemented,
+	},
+	{
+		name:  "Add privilege on existing partition (not implemented)",
+		roles: []string{"app_user"},
+		oldSchemaDDL: []string{
+			`
+				CREATE TABLE foobar(
+					category TEXT
+				) partition by list (category);
+				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+				CREATE TABLE foobar(
+					category TEXT
+				) partition by list (category);
+				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
+				GRANT SELECT ON foobar_1 TO app_user;
+			`,
+		},
+		expectedPlanErrorIs: diff.ErrNotImplemented,
+	},
+	{
+		name:  "Revoke privilege on existing partition (not implemented)",
+		roles: []string{"app_user"},
+		oldSchemaDDL: []string{
+			`
+				CREATE TABLE foobar(
+					category TEXT
+				) partition by list (category);
+				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
+				GRANT SELECT ON foobar_1 TO app_user;
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+				CREATE TABLE foobar(
+					category TEXT
+				) partition by list (category);
+				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
+			`,
+		},
+		expectedPlanErrorIs: diff.ErrNotImplemented,
+	},
+	{
+		name:  "Ignore partition privileges: privilege added on existing partition is left out",
+		roles: []string{"app_user"},
+		oldSchemaDDL: []string{
+			`
+				CREATE TABLE foobar(
+					category TEXT
+				) partition by list (category);
+				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+				CREATE TABLE foobar(
+					category TEXT
+				) partition by list (category);
+				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
+				GRANT SELECT ON foobar_1 TO app_user;
+			`,
+		},
+		planOpts:        []diff.PlanOpt{diff.WithIgnorePartitionPrivileges()},
+		expectEmptyPlan: true,
 		expectedDBSchemaDDL: []string{
 			`
 				CREATE TABLE foobar(
@@ -209,7 +277,7 @@ var privilegeAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name:  "Privilege added on existing partition is not managed",
+		name:  "Ignore partition privileges: privilege missing from the target is kept",
 		roles: []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
@@ -217,6 +285,37 @@ var privilegeAcceptanceTestCases = []acceptanceTestCase{
 					category TEXT
 				) partition by list (category);
 				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
+				GRANT SELECT ON foobar_1 TO app_user;
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+				CREATE TABLE foobar(
+					category TEXT
+				) partition by list (category);
+				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
+			`,
+		},
+		planOpts:        []diff.PlanOpt{diff.WithIgnorePartitionPrivileges()},
+		expectEmptyPlan: true,
+		expectedDBSchemaDDL: []string{
+			`
+				CREATE TABLE foobar(
+					category TEXT
+				) partition by list (category);
+				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
+				GRANT SELECT ON foobar_1 TO app_user;
+			`,
+		},
+	},
+	{
+		name:  "Ignore partition privileges: new partition is created without privileges",
+		roles: []string{"app_user"},
+		oldSchemaDDL: []string{
+			`
+				CREATE TABLE foobar(
+					category TEXT
+				) partition by list (category);
 			`,
 		},
 		newSchemaDDL: []string{
@@ -228,6 +327,7 @@ var privilegeAcceptanceTestCases = []acceptanceTestCase{
 				GRANT SELECT ON foobar_1 TO app_user;
 			`,
 		},
+		planOpts: []diff.PlanOpt{diff.WithIgnorePartitionPrivileges()},
 		expectedDBSchemaDDL: []string{
 			`
 				CREATE TABLE foobar(
@@ -236,7 +336,62 @@ var privilegeAcceptanceTestCases = []acceptanceTestCase{
 				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
 			`,
 		},
-		expectEmptyPlan: true,
+	},
+	{
+		name:  "Ignore partition privileges: privileges on the partitioned table are still managed",
+		roles: []string{"app_user"},
+		oldSchemaDDL: []string{
+			`
+				CREATE TABLE foobar(
+					category TEXT
+				) partition by list (category);
+				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
+				GRANT SELECT ON foobar_1 TO app_user;
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+				CREATE TABLE foobar(
+					category TEXT
+				) partition by list (category);
+				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
+				GRANT SELECT ON foobar TO app_user;
+			`,
+		},
+		planOpts:            []diff.PlanOpt{diff.WithIgnorePartitionPrivileges()},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+		expectedDBSchemaDDL: []string{
+			`
+				CREATE TABLE foobar(
+					category TEXT
+				) partition by list (category);
+				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
+				GRANT SELECT ON foobar TO app_user;
+				GRANT SELECT ON foobar_1 TO app_user;
+			`,
+		},
+	},
+	{
+		name:  "Ignore partition privileges: table with privileges re-created as a partition (not implemented)",
+		roles: []string{"app_user"},
+		oldSchemaDDL: []string{
+			`
+				CREATE TABLE foobar_1(
+					category TEXT
+				);
+				GRANT SELECT ON foobar_1 TO app_user;
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+				CREATE TABLE foobar(
+					category TEXT
+				) partition by list (category);
+				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
+			`,
+		},
+		planOpts:            []diff.PlanOpt{diff.WithIgnorePartitionPrivileges()},
+		expectedPlanErrorIs: diff.ErrNotImplemented,
 	},
 }
 
