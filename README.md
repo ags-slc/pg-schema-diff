@@ -212,11 +212,11 @@ An abridged list of unsupported migrations:
 - Types (Only enums are currently supported)
 - Renaming. The diffing library relies on names to identify the old and new versions of a table, index, etc. If you rename
 an object, it will be treated as a drop and an add
-- Privileges on partitions. They are never changed, because PostgreSQL does not carry a parent's `GRANT` to its partitions and
-whatever creates a partition usually grants on it too. If the target schema declares different privileges for a partition, a
-warning is logged; apply the `GRANT` or `REVOKE` yourself. A table that is re-created as a partition keeps the privileges it had
+- Adding, changing, or removing privileges on a partition. Unchanged ones are supported. If something other than the schema
+grants on partitions, e.g., pg_partman's `inherit_privileges` or default privileges, pass `diff.WithIgnorePartitionPrivileges()`
+to leave them out of the plan
 - Adding, changing, or removing a partition's own check constraints or policies. Unchanged ones are supported, except check
-constraints that depend on user-defined functions, and policies that reference a column whose type changes
+constraints that depend on user-defined functions, and a change to the type of a column that one of them references
 
 # Contributing
 This project is in its early stages. We appreciate all the feature/bug requests we receive, but we have limited cycles
