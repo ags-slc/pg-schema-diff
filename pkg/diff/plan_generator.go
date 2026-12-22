@@ -9,13 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ags-slc/pg-schema-diff/internal/schema"
+	externalschema "github.com/ags-slc/pg-schema-diff/pkg/schema"
 	_ "github.com/jackc/pgx/v4/stdlib"
 	"github.com/kr/pretty"
-	"github.com/stripe/pg-schema-diff/internal/schema"
-	externalschema "github.com/stripe/pg-schema-diff/pkg/schema"
 
-	"github.com/stripe/pg-schema-diff/pkg/log"
-	"github.com/stripe/pg-schema-diff/pkg/tempdb"
+	"github.com/ags-slc/pg-schema-diff/pkg/log"
+	"github.com/ags-slc/pg-schema-diff/pkg/tempdb"
 )
 
 const (
@@ -28,14 +28,15 @@ var (
 
 type (
 	planOptions struct {
-		tempDbFactory           tempdb.Factory
-		dataPackNewTables       bool
-		ignoreChangesToColOrder bool
-		logger                  log.Logger
-		validatePlan            bool
-		getSchemaOpts           []schema.GetSchemaOpt
-		randReader              io.Reader
-		noConcurrentIndexOps    bool
+		tempDbFactory             tempdb.Factory
+		dataPackNewTables         bool
+		ignoreChangesToColOrder   bool
+		logger                    log.Logger
+		validatePlan              bool
+		getSchemaOpts             []schema.GetSchemaOpt
+		randReader                io.Reader
+		noConcurrentIndexOps      bool
+		ignorePartitionPrivileges bool
 	}
 
 	PlanOpt func(opts *planOptions)
@@ -113,6 +114,18 @@ func WithNoConcurrentIndexOps() PlanOpt {
 	}
 }
 
+// WithIgnorePartitionPrivileges leaves the privileges on partitions out of the plan: an existing partition keeps the
+// privileges it has, whatever the target schema declares for it, and a new partition is created without any. Use it
+// when something other than the schema grants privileges on partitions, e.g., pg_partman's inherit_privileges or
+// default privileges, since PostgreSQL does not carry a GRANT on a partitioned table to its partitions.
+//
+// Without it, a plan that would change the privileges on a partition fails with ErrNotImplemented.
+func WithIgnorePartitionPrivileges() PlanOpt {
+	return func(opts *planOptions) {
+		opts.ignorePartitionPrivileges = true
+	}
+}
+
 // Generate generates a migration plan to migrate the database to the target schema
 //
 // Parameters:
@@ -151,6 +164,15 @@ func Generate(
 	})
 	if err != nil {
 		return Plan{}, fmt.Errorf("getting new schema: %w", err)
+	}
+
+	if planOptions.ignorePartitionPrivileges {
+		newSchema = withCurrentPartitionPrivileges(currentSchema, newSchema)
+	}
+
+	newSchema, err = withCurrentEquivalentExpressions(ctx, currentSchema, newSchema, planOptions)
+	if err != nil {
+		return Plan{}, fmt.Errorf("comparing check constraint and policy expressions: %w", err)
 	}
 
 	statements, err := generateMigrationStatements(currentSchema, newSchema, planOptions)
@@ -227,7 +249,6 @@ func assertValidPlan(ctx context.Context,
 	if err := setSchemaForEmptyDatabase(ctx, tempDb, currentSchema, planOptions); err != nil {
 		return fmt.Errorf("inserting schema in temporary database: %w", err)
 	}
-
 	if err := executeStatementsIgnoreTimeouts(ctx, tempDb.ConnPool, plan.Statements); err != nil {
 		return fmt.Errorf("running migration plan: %w", err)
 	}
@@ -237,6 +258,11 @@ func assertValidPlan(ctx context.Context,
 		return fmt.Errorf("fetching schema from migrated database: %w", err)
 	}
 
+	// Validation creates expressions from their deparsed form, which Postgres can deparse differently.
+	newSchema, err = withMigratedEquivalentExpressions(ctx, tempDb.ConnPool, migratedSchema, newSchema)
+	if err != nil {
+		return fmt.Errorf("comparing check constraint and policy expressions: %w", err)
+	}
 	return assertMigratedSchemaMatchesTarget(migratedSchema, newSchema, planOptions)
 }
 
@@ -265,10 +291,21 @@ func setSchemaForEmptyDatabase(ctx context.Context, emptyDb *tempdb.Database, ta
 		return fmt.Errorf("getting schema from empty database: %w", err)
 	}
 
-	statements, err := generateMigrationStatements(startingSchema, targetSchema, &planOptions{})
+	// Privileges are not validated: the roles they reference might not exist on the temporary database's server.
+	targetSchema = clearTablePrivileges(targetSchema)
+
+	// A partition cannot be added with check constraints or policies of its own, so create them once the rest of
+	// the schema exists. They must be present: a migration can conflict with them, e.g., by altering the type of a
+	// column that a policy references.
+	statements, err := generateMigrationStatements(startingSchema, withoutPartitionCheckConstraintsAndPolicies(targetSchema), &planOptions{})
 	if err != nil {
 		return fmt.Errorf("building schema diff: %w", err)
 	}
+	partitionStatements, err := partitionCheckConstraintAndPolicyStatements(targetSchema)
+	if err != nil {
+		return fmt.Errorf("building partition check constraints and policies: %w", err)
+	}
+	statements = append(statements, partitionStatements...)
 	if err := executeStatementsIgnoreTimeouts(ctx, emptyDb.ConnPool, statements); err != nil {
 		return fmt.Errorf("executing statements: %w\n%# v", err, pretty.Formatter(statements))
 	}
@@ -279,13 +316,74 @@ func schemaFromTempDb(ctx context.Context, db *tempdb.Database, plan *planOption
 	return schema.GetSchema(ctx, db.ConnPool, append(plan.getSchemaOpts, db.ExcludeMetadataOptions...)...)
 }
 
+// withCurrentPartitionPrivileges returns a copy of newSchema in which every partition has the privileges its table has
+// in oldSchema, or none if the table is new.
+func withCurrentPartitionPrivileges(oldSchema, newSchema schema.Schema) schema.Schema {
+	oldTablesByName := buildSchemaObjByNameMap(oldSchema.Tables)
+	return mapTables(newSchema, func(t schema.Table) schema.Table {
+		if t.IsPartition() {
+			t.Privileges = oldTablesByName[t.GetName()].Privileges
+		}
+		return t
+	})
+}
+
+// partitionCheckConstraintAndPolicyStatements returns the statements that create the check constraints and policies
+// that belong to partitions themselves.
+func partitionCheckConstraintAndPolicyStatements(s schema.Schema) ([]Statement, error) {
+	var statements []Statement
+	for _, t := range s.Tables {
+		if !t.IsPartition() {
+			continue
+		}
+		csg := checkConstraintSQLVertexGenerator{tableName: t.SchemaQualifiedName, isNewTable: true}
+		for _, c := range t.CheckConstraints {
+			stmts, err := csg.Add(c)
+			if err != nil {
+				return nil, fmt.Errorf("check constraint %s on %s: %w", c.Name, t.GetFQEscapedName(), err)
+			}
+			statements = append(statements, stmts...)
+		}
+		psg, err := newPolicySQLVertexGenerator(nil, t)
+		if err != nil {
+			return nil, fmt.Errorf("creating policy sql vertex generator: %w", err)
+		}
+		for _, p := range t.Policies {
+			partialGraph, err := psg.Add(p)
+			if err != nil {
+				return nil, fmt.Errorf("policy %s on %s: %w", p.EscapedName, t.GetFQEscapedName(), err)
+			}
+			statements = append(statements, partialGraph.statements()...)
+		}
+	}
+	return statements, nil
+}
+
+// withoutPartitionCheckConstraintsAndPolicies returns a copy of the schema
+// with every partition's check constraints and policies cleared.
+func withoutPartitionCheckConstraintsAndPolicies(s schema.Schema) schema.Schema {
+	return mapTables(s, func(t schema.Table) schema.Table {
+		if t.IsPartition() {
+			t.CheckConstraints, t.Policies = nil, nil
+		}
+		return t
+	})
+}
+
 // clearTablePrivileges returns a copy of the schema with all table privileges cleared.
 // This is used during plan validation because privilege statements are skipped (roles don't exist in temp DB).
 func clearTablePrivileges(s schema.Schema) schema.Schema {
+	return mapTables(s, func(t schema.Table) schema.Table {
+		t.Privileges = nil
+		return t
+	})
+}
+
+// mapTables returns a copy of the schema with f applied to every table. The original schema is not modified.
+func mapTables(s schema.Schema, f func(schema.Table) schema.Table) schema.Schema {
 	tables := make([]schema.Table, len(s.Tables))
 	for i, t := range s.Tables {
-		t.Privileges = nil
-		tables[i] = t
+		tables[i] = f(t)
 	}
 	s.Tables = tables
 	return s

@@ -3,7 +3,7 @@ package migration_acceptance_tests
 import (
 	"testing"
 
-	"github.com/stripe/pg-schema-diff/pkg/diff"
+	"github.com/ags-slc/pg-schema-diff/pkg/diff"
 )
 
 var checkConstraintCases = []acceptanceTestCase{
@@ -548,6 +548,172 @@ var checkConstraintCases = []acceptanceTestCase{
                 bar INT
             );
             ALTER TABLE foobar ADD CONSTRAINT some_constraint CHECK ( to_timestamp(id) <= CURRENT_TIMESTAMP );
+			`,
+		},
+	},
+	{
+		name: "Unchanged check constraint that Postgres deparses differently once re-created",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255),
+                CONSTRAINT foo_check CHECK (foo IN ('x', 'y'))
+            );
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255),
+                bar TEXT,
+                CONSTRAINT foo_check CHECK (foo IN ('x', 'y'))
+            );
+			`,
+		},
+	},
+	{
+		name: "Adding a check constraint that Postgres deparses differently once re-created",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            );
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255),
+                CONSTRAINT foo_check CHECK (foo IN ('x', 'y'))
+            );
+			`,
+		},
+		expectedDBSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255),
+                CONSTRAINT foo_check CHECK (` + deparsedInList + `)
+            );
+			`,
+		},
+	},
+	{
+		name: "Altering the type of a column under a check constraint that Postgres deparses differently once re-created",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255),
+                CONSTRAINT foo_check CHECK (foo IN ('x', 'y'))
+            );
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(10),
+                CONSTRAINT foo_check CHECK (foo IN ('x', 'y'))
+            );
+			`,
+		},
+		expectedDBSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(10),
+                CONSTRAINT foo_check CHECK (` + deparsedInList + `)
+            );
+			`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
+			diff.MigrationHazardTypeImpactsDatabasePerformance,
+		},
+	},
+	{
+		name: "Unchanged check constraint that Postgres deparses differently once re-created, with columns in a different order",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255),
+                bar VARCHAR(255)
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                bar VARCHAR(255),
+                foo VARCHAR(255),
+                baz INT
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+			`,
+		},
+		expectedDBSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255),
+                bar VARCHAR(255),
+                baz INT
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+			`,
+		},
+	},
+	{
+		name: "Validating a check constraint that Postgres deparses differently once re-created",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('x', 'y')) NOT VALID;
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('x', 'y'));
+			`,
+		},
+		expectedPlanDDL: []string{
+			`ALTER TABLE "public"."foobar" VALIDATE CONSTRAINT "foobar_check"`,
+		},
+	},
+	{
+		name: "Re-creating a check constraint that Postgres deparses differently once re-created",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('x', 'y'));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('x', 'y')) NO INHERIT;
+			`,
+		},
+		expectedDBSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (` + deparsedInList + `) NO INHERIT;
 			`,
 		},
 	},

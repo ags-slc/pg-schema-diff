@@ -3,7 +3,7 @@ package migration_acceptance_tests
 import (
 	"testing"
 
-	"github.com/stripe/pg-schema-diff/pkg/diff"
+	"github.com/ags-slc/pg-schema-diff/pkg/diff"
 )
 
 var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
@@ -1156,6 +1156,335 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
 		expectedPlanErrorIs: diff.ErrNotImplemented,
 	},
 	{
+		name: "Unchanged check constraint on a partition",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_id_check CHECK (id > 0);
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_id_check CHECK (id > 0);
+			`,
+		},
+		expectEmptyPlan: true,
+	},
+	{
+		name: "Alter partitioned table whose partition has a check constraint",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_id_check CHECK (id > 0);
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE INDEX foobar_id_idx ON foobar(id);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_id_check CHECK (id > 0);
+			`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeIndexBuild},
+	},
+	{
+		name: "Changing a check constraint on a partition errors",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_id_check CHECK (id > 0);
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_id_check CHECK (id > 1);
+			`,
+		},
+		expectedPlanErrorIs: diff.ErrNotImplemented,
+	},
+	{
+		name: "Unchanged policy on a partition",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (id > 0);
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (id > 0);
+			`,
+		},
+		expectEmptyPlan: true,
+	},
+	{
+		name: "Changing a policy on a partition errors",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (id > 0);
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (id > 1);
+			`,
+		},
+		expectedPlanErrorIs: diff.ErrNotImplemented,
+	},
+	{
+		name: "Altering the type of a column that a partition's policy references errors",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (id > 0);
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id BIGINT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (id > 0);
+			`,
+		},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: "altering the type of column id",
+	},
+	{
+		name: "Altering the type of a column that a partition's check constraint references errors",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_id_check CHECK (id > 0);
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id BIGINT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_id_check CHECK (id > 0);
+			`,
+		},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: "altering the type of column id",
+	},
+	{
+		name: "Unchanged check constraint that depends on a UDF on a partition errors",
+		oldSchemaDDL: []string{
+			`
+            CREATE FUNCTION ok(x INT) RETURNS BOOLEAN LANGUAGE SQL IMMUTABLE AS 'SELECT x > 0';
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_id_check CHECK (ok(id));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE FUNCTION ok(x INT) RETURNS BOOLEAN LANGUAGE SQL IMMUTABLE AS 'SELECT x > 5';
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_id_check CHECK (ok(id));
+			`,
+		},
+		expectedPlanErrorIs: diff.ErrNotImplemented,
+	},
+	{
+		name:  "Table re-created as a partition with privileges errors",
+		roles: []string{"app_user"},
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar_1(
+                id INT,
+                foo VARCHAR(255)
+            );
+            GRANT SELECT ON foobar_1 TO app_user;
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            GRANT SELECT ON foobar_1 TO app_user;
+			`,
+		},
+		expectedPlanErrorIs: diff.ErrNotImplemented,
+	},
+	{
+		name: "Partition check constraint and policy that Postgres deparses differently once re-created",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_foo_check CHECK (foo IN ('foo_1', 'foo_2'));
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (foo IN ('foo_1', 'foo_2'));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255),
+                bar TEXT
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_foo_check CHECK (foo IN ('foo_1', 'foo_2'));
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (foo IN ('foo_1', 'foo_2'));
+			`,
+		},
+	},
+	{
+		name: "Altering a column of another table that a partition's policy references fails validation",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE other(id INT);
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (EXISTS (SELECT 1 FROM other WHERE other.id = 1));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE other(id BIGINT);
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (EXISTS (SELECT 1 FROM other WHERE other.id = 1));
+			`,
+		},
+		expectedPlanErrorContains: "cannot alter type of a column used in a policy definition",
+	},
+	{
+		name:  "Unchanged privileges on partitions",
+		roles: []string{"app_user"},
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            GRANT SELECT, INSERT ON foobar TO app_user;
+            GRANT SELECT, INSERT ON foobar_1 TO app_user;
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            GRANT SELECT, INSERT ON foobar TO app_user;
+            GRANT SELECT, INSERT ON foobar_1 TO app_user;
+			`,
+		},
+		expectEmptyPlan: true,
+	},
+	{
+		name:  "Alter partitioned table whose partitions have privileges",
+		roles: []string{"app_user"},
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            GRANT SELECT ON foobar_1 TO app_user;
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255),
+                bar TEXT
+            ) PARTITION BY LIST (foo);
+            CREATE INDEX foobar_bar_idx ON foobar(bar);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            GRANT SELECT ON foobar_1 TO app_user;
+			`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeIndexBuild,
+		},
+	},
+	{
 		name: "Re-creating base table causes partitions to be re-created",
 		oldSchemaDDL: []string{
 			`
@@ -1286,6 +1615,77 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
             CREATE INDEX some_partitioned_idx ON schema_1.foobar( foo, bar);
             -- local indexes
             CREATE INDEX some_local_idx ON schema_2.foobar_1(foo, bar);
+			`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeDeletesData,
+		},
+	},
+	{
+		name: "Partition check constraint and policy that Postgres deparses differently once re-created, with columns in a different order",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255),
+                bar VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_check CHECK (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                bar VARCHAR(255),
+                foo VARCHAR(255),
+                baz INT
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_check CHECK (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+			`,
+		},
+		expectedDBSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255),
+                bar VARCHAR(255),
+                baz INT
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_check CHECK (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+			`,
+		},
+	},
+	{
+		name: "Re-creating a table with a check constraint and policy that Postgres deparses differently once re-created",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('x', 'y'));
+            CREATE POLICY foobar_policy ON foobar USING (foo IN ('x', 'y'));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('x', 'y'));
+            CREATE POLICY foobar_policy ON foobar USING (foo IN ('x', 'y'));
+			`,
+		},
+		expectedDBSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (` + deparsedInList + `);
+            CREATE POLICY foobar_policy ON foobar USING (` + deparsedInList + `);
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{

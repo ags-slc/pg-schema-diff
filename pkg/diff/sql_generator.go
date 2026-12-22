@@ -5,13 +5,14 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/ags-slc/pg-schema-diff/internal/pgidentifier"
+	"github.com/ags-slc/pg-schema-diff/internal/schema"
 	"github.com/google/go-cmp/cmp"
-	"github.com/stripe/pg-schema-diff/internal/pgidentifier"
-	"github.com/stripe/pg-schema-diff/internal/schema"
 )
 
 const (
@@ -804,13 +805,20 @@ func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
 			return nil, fmt.Errorf("partitioned partitions: %w", ErrNotImplemented)
 		}
 		if len(table.CheckConstraints) > 0 {
-			return nil, fmt.Errorf("check constraints on partitions: %w", ErrNotImplemented)
+			return nil, fmt.Errorf("adding a partition with check constraints of its own (%s): %w",
+				strings.Join(objNames(table.CheckConstraints), ", "), ErrNotImplemented)
 		}
 		if len(table.Policies) > 0 {
-			return nil, fmt.Errorf("policies on partitions: %w", ErrNotImplemented)
+			return nil, fmt.Errorf("adding a partition with policies of its own (%s): %w",
+				strings.Join(objNames(table.Policies), ", "), ErrNotImplemented)
 		}
 		if len(table.Privileges) > 0 {
-			return nil, fmt.Errorf("privileges on partitions: %w", ErrNotImplemented)
+			names := strings.Join(objNames(table.Privileges), ", ")
+			if _, isRecreated := t.deletedTablesByName[table.GetName()]; isRecreated {
+				return nil, fmt.Errorf("re-creating a table that has privileges as a partition (%s): %w", names, ErrNotImplemented)
+			}
+			return nil, fmt.Errorf("adding a partition with privileges (%s); use WithIgnorePartitionPrivileges "+
+				"if they are granted outside the schema: %w", names, ErrNotImplemented)
 		}
 		// We attach the partitions separately. So the partition must have all the same check constraints
 		// as the original table
@@ -1064,18 +1072,47 @@ func (t *tableSQLVertexGenerator) alterPartition(diff tableDiff) ([]Statement, e
 	if diff.old.ForValues != diff.new.ForValues {
 		return nil, fmt.Errorf("altering partition FOR VALUES: %w", ErrNotImplemented)
 	}
-	if !diff.checkConstraintDiff.isEmpty() {
-		return nil, fmt.Errorf("check constraints on partitions: %w", ErrNotImplemented)
+	if names := diff.checkConstraintDiff.changedNames(); len(names) > 0 {
+		return nil, fmt.Errorf("changing check constraints on a partition (%s): %w", strings.Join(names, ", "), ErrNotImplemented)
 	}
-	if !diff.policiesDiff.isEmpty() {
+	for _, con := range diff.new.CheckConstraints {
+		// Matches checkConstraintSQLVertexGenerator: check constraints are not re-validated if the UDF changes.
+		if len(con.DependsOnFunctions) > 0 {
+			return nil, fmt.Errorf("check constraints that depend on UDFs: %w", ErrNotImplemented)
+		}
+	}
+	if names := diff.policiesDiff.changedNames(); len(names) > 0 {
 		// Policy diffing on individual partitions cannot be supported until where a SQL statement is generated is
 		// _independent_ of how it is ordered.
-		return nil, fmt.Errorf("policies on partitions: %w", ErrNotImplemented)
+		return nil, fmt.Errorf("changing policies on a partition (%s): %w", strings.Join(names, ", "), ErrNotImplemented)
 	}
-	if !diff.privilegesDiff.isEmpty() {
+	if names := diff.privilegesDiff.changedNames(); len(names) > 0 {
 		// Privilege diffing on individual partitions cannot be supported until where a SQL statement is generated is
 		// _independent_ of how it is ordered.
-		return nil, fmt.Errorf("privileges on partitions: %w", ErrNotImplemented)
+		return nil, fmt.Errorf("changing privileges on a partition (%s); use WithIgnorePartitionPrivileges "+
+			"if they are granted outside the schema: %w", strings.Join(names, ", "), ErrNotImplemented)
+	}
+	for _, colDiff := range diff.columnsDiff.alters {
+		if colDiff.old.Type == colDiff.new.Type && colDiff.old.Collation == colDiff.new.Collation {
+			continue
+		}
+		for _, con := range diff.new.CheckConstraints {
+			// Postgres can rewrite the stored expression of a check constraint when the type of a column it references
+			// changes, e.g., an IN list on a varchar column, and the partition would then no longer match the target
+			// schema. Whether it does cannot be told from the schemas, so refuse every such change.
+			if slices.Contains(con.KeyColumns, colDiff.new.Name) {
+				return nil, fmt.Errorf("altering the type of column %s, which check constraint %s on a partition references: %w",
+					colDiff.new.Name, schema.EscapeIdentifier(con.Name), ErrNotImplemented)
+			}
+		}
+		for _, policy := range diff.new.Policies {
+			// Postgres refuses to alter the type of a column that a policy references. The policy would have to be
+			// dropped and re-created around the parent's alter.
+			if slices.Contains(policy.Columns, colDiff.new.Name) {
+				return nil, fmt.Errorf("altering the type of column %s, which policy %s on a partition references: %w",
+					colDiff.new.Name, policy.EscapedName, ErrNotImplemented)
+			}
+		}
 	}
 
 	var alteredParentColumnsByName map[string]columnDiff
