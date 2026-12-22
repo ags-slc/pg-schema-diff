@@ -782,9 +782,7 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		// The plan re-creates the policy from the target schema's expression, which Postgres deparses differently,
-		// so the next plan would re-create it again.
-		name: "Re-creating a policy that Postgres deparses differently once re-created errors",
+		name: "Re-creating a policy that Postgres deparses differently once re-created",
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -801,12 +799,20 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
             CREATE POLICY foobar_policy ON foobar FOR SELECT USING (foo IN ('x', 'y'));
 			`,
 		},
-		expectedPlanErrorContains: "validating plan failed",
+		expectedDBSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            CREATE POLICY foobar_policy ON foobar FOR SELECT USING (` + deparsedInList + `);
+			`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAuthzUpdate,
+		},
 	},
 	{
-		// Removing the USING expression re-creates the policy, so its WITH CHECK expression is created from the
-		// target schema's expression too.
-		name: "Removing the USING expression of a policy whose WITH CHECK expression Postgres deparses differently once re-created errors",
+		name: "Removing the USING expression of a policy whose WITH CHECK expression Postgres deparses differently once re-created",
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -823,7 +829,17 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
             CREATE POLICY foobar_policy ON foobar WITH CHECK (foo IN ('x', 'y'));
 			`,
 		},
-		expectedPlanErrorContains: "validating plan failed",
+		expectedDBSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            CREATE POLICY foobar_policy ON foobar WITH CHECK (` + deparsedInList + `);
+			`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAuthzUpdate,
+		},
 	},
 }
 

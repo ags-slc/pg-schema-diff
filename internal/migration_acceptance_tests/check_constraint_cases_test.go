@@ -574,7 +574,7 @@ var checkConstraintCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Adding a check constraint that Postgres deparses differently once re-created fails validation",
+		name: "Adding a check constraint that Postgres deparses differently once re-created",
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -592,10 +592,18 @@ var checkConstraintCases = []acceptanceTestCase{
             );
 			`,
 		},
-		expectedPlanErrorContains: "validating plan failed",
+		expectedDBSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255),
+                CONSTRAINT foo_check CHECK (` + deparsedInList + `)
+            );
+			`,
+		},
 	},
 	{
-		name: "Altering the type of a column under a check constraint that Postgres deparses differently once re-created fails validation",
+		name: "Altering the type of a column under a check constraint that Postgres deparses differently once re-created",
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -614,7 +622,19 @@ var checkConstraintCases = []acceptanceTestCase{
             );
 			`,
 		},
-		expectedPlanErrorContains: "validating plan failed",
+		expectedDBSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(10),
+                CONSTRAINT foo_check CHECK (` + deparsedInList + `)
+            );
+			`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
+			diff.MigrationHazardTypeImpactsDatabasePerformance,
+		},
 	},
 	{
 		name: "Unchanged check constraint that Postgres deparses differently once re-created, with columns in a different order",
@@ -671,9 +691,7 @@ var checkConstraintCases = []acceptanceTestCase{
 		},
 	},
 	{
-		// The plan re-creates the check constraint from the target schema's expression, which Postgres deparses
-		// differently, so the next plan would re-create it again.
-		name: "Re-creating a check constraint that Postgres deparses differently once re-created errors",
+		name: "Re-creating a check constraint that Postgres deparses differently once re-created",
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -690,7 +708,14 @@ var checkConstraintCases = []acceptanceTestCase{
             ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('x', 'y')) NO INHERIT;
 			`,
 		},
-		expectedPlanErrorContains: "validating plan failed",
+		expectedDBSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (` + deparsedInList + `) NO INHERIT;
+			`,
+		},
 	},
 }
 
