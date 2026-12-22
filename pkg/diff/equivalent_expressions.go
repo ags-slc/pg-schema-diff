@@ -28,7 +28,7 @@ type expressionPair struct {
 //
 // Whether two expressions are the same is left to Postgres: both are created on the same empty table in a temporary
 // database, and they are equivalent if they then deparse identically. One that cannot be created there, e.g., because it
-// queries another table, is left as it is and so is treated as changed.
+// queries a view, is left as it is and so is treated as changed.
 func withCurrentEquivalentExpressions(ctx context.Context, currentSchema, targetSchema schema.Schema, options *planOptions) (schema.Schema, error) {
 	pairs := differingExpressions(currentSchema, targetSchema)
 	if len(pairs) == 0 || options.tempDbFactory == nil {
@@ -38,7 +38,32 @@ func withCurrentEquivalentExpressions(ctx context.Context, currentSchema, target
 	if err != nil {
 		return schema.Schema{}, err
 	}
+	return replaceEquivalentExpressions(currentSchema, targetSchema, areEquivalent), nil
+}
 
+// withMigratedEquivalentExpressions is withCurrentEquivalentExpressions for plan validation, where migratedSchema is the
+// schema of migratedDb. It creates the expressions in migratedDb itself. Everything they can reference exists there, so
+// it can also compare an expression that queries a view.
+func withMigratedEquivalentExpressions(ctx context.Context, migratedDb *sql.DB, migratedSchema, targetSchema schema.Schema) (schema.Schema, error) {
+	pairs := differingExpressions(migratedSchema, targetSchema)
+	if len(pairs) == 0 {
+		return targetSchema, nil
+	}
+	conn, err := migratedDb.Conn(ctx)
+	if err != nil {
+		return schema.Schema{}, fmt.Errorf("getting connection to migrated database: %w", err)
+	}
+	defer conn.Close()
+	areEquivalent, err := deparseIdentically(ctx, conn, pairs)
+	if err != nil {
+		return schema.Schema{}, err
+	}
+	return replaceEquivalentExpressions(migratedSchema, targetSchema, areEquivalent), nil
+}
+
+// replaceEquivalentExpressions returns a copy of targetSchema with every equivalent expression written as it is in
+// currentSchema. areEquivalent has an entry for each of differingExpressions(currentSchema, targetSchema).
+func replaceEquivalentExpressions(currentSchema, targetSchema schema.Schema, areEquivalent []bool) schema.Schema {
 	// Ask for every pair in the order differingExpressions found them.
 	i := 0
 	return mapExpressionPairs(currentSchema, targetSchema, func(p expressionPair) string {
@@ -48,7 +73,7 @@ func withCurrentEquivalentExpressions(ctx context.Context, currentSchema, target
 			return p.current
 		}
 		return p.target
-	}), nil
+	})
 }
 
 func differingExpressions(currentSchema, targetSchema schema.Schema) []expressionPair {
@@ -116,10 +141,9 @@ func findEquivalentExpressions(ctx context.Context, targetSchema schema.Schema, 
 	}(tempDb.ContextualCloser)
 	setMaxConnectionsIfNotSet(tempDb.ConnPool, tempDbMaxConnections)
 
-	areEquivalent := make([]bool, len(pairs))
-	if err := setSchemaForEmptyDatabase(ctx, tempDb, expressionTestSchema(targetSchema, pairs), options); err != nil {
+	if err := setSchemaForEmptyDatabase(ctx, tempDb, expressionTestSchema(targetSchema), options); err != nil {
 		options.logger.Warnf("could not test whether differing expressions are equivalent, so treating them as changed: %s", err)
-		return areEquivalent, nil
+		return make([]bool, len(pairs)), nil
 	}
 
 	conn, err := tempDb.ConnPool.Conn(ctx)
@@ -135,7 +159,13 @@ func findEquivalentExpressions(ctx context.Context, targetSchema schema.Schema, 
 		// An expression that needs a function that could not be created fails below.
 		_, _ = conn.ExecContext(ctx, function.FunctionDef)
 	}
+	return deparseIdentically(ctx, conn, pairs)
+}
 
+// deparseIdentically reports, for each pair, whether Postgres deparses both of its expressions identically once they are
+// created on the pair's table, which must exist.
+func deparseIdentically(ctx context.Context, conn *sql.Conn, pairs []expressionPair) ([]bool, error) {
+	areEquivalent := make([]bool, len(pairs))
 	for i, p := range pairs {
 		current, ok := deparse(ctx, conn, p.table, p.current)
 		if !ok {
@@ -147,22 +177,17 @@ func findEquivalentExpressions(ctx context.Context, targetSchema schema.Schema, 
 	return areEquivalent, ctx.Err()
 }
 
-// expressionTestSchema returns the parts of targetSchema needed to create the expressions: their tables, reduced to plain
-// tables with the same columns, and the types those can use.
-func expressionTestSchema(targetSchema schema.Schema, pairs []expressionPair) schema.Schema {
+// expressionTestSchema returns the parts of targetSchema needed to create its expressions: its tables, reduced to plain
+// tables with the same columns, and the types those can use. It has every table because a policy can query others.
+func expressionTestSchema(targetSchema schema.Schema) schema.Schema {
 	s := schema.Schema{
 		NamedSchemas: targetSchema.NamedSchemas,
 		Extensions:   targetSchema.Extensions,
 		Enums:        targetSchema.Enums,
 	}
-	added := make(map[string]bool)
-	for _, p := range pairs {
-		if added[p.table.GetName()] {
-			continue
-		}
-		added[p.table.GetName()] = true
-		t := schema.Table{SchemaQualifiedName: p.table.SchemaQualifiedName, ReplicaIdentity: schema.ReplicaIdentityDefault}
-		for _, c := range p.table.Columns {
+	for _, table := range targetSchema.Tables {
+		t := schema.Table{SchemaQualifiedName: table.SchemaQualifiedName, ReplicaIdentity: schema.ReplicaIdentityDefault}
+		for _, c := range table.Columns {
 			t.Columns = append(t.Columns, schema.Column{Name: c.Name, Type: c.Type, Collation: c.Collation, IsNullable: true})
 		}
 		s.Tables = append(s.Tables, t)

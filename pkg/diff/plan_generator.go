@@ -259,7 +259,7 @@ func assertValidPlan(ctx context.Context,
 	}
 
 	// Validation creates expressions from their deparsed form, which Postgres can deparse differently.
-	newSchema, err = withCurrentEquivalentExpressions(ctx, migratedSchema, newSchema, planOptions)
+	newSchema, err = withMigratedEquivalentExpressions(ctx, tempDb.ConnPool, migratedSchema, newSchema)
 	if err != nil {
 		return fmt.Errorf("comparing check constraint and policy expressions: %w", err)
 	}

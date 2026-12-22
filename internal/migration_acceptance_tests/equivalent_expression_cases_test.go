@@ -133,6 +133,119 @@ var equivalentExpressionCases = []acceptanceTestCase{
 			`},
 		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
 	},
+	{
+		name: "Unchanged partition policy with an IN list that queries another table",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE other(id INT, kind VARCHAR(20));
+            CREATE TABLE foobar(id INT, foo VARCHAR(255)) PARTITION BY RANGE (id);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES FROM (0) TO (10);
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (foo IN ('x', 'y') AND id IN (SELECT o.id FROM other o));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE other(id INT, kind VARCHAR(20));
+            CREATE TABLE unrelated(id INT);
+            CREATE TABLE foobar(id INT, foo VARCHAR(255)) PARTITION BY RANGE (id);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES FROM (0) TO (10);
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (foo IN ('x', 'y') AND id IN (SELECT o.id FROM other o));
+			`,
+		},
+	},
+	{
+		name: "Unchanged partition policy with an IN list inside a query of another table",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE other(id INT, kind VARCHAR(20));
+            CREATE TABLE foobar(id INT, foo VARCHAR(255)) PARTITION BY RANGE (id);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES FROM (0) TO (10);
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (EXISTS (SELECT 1 FROM other o WHERE o.id = foobar_1.id AND o.kind IN ('x', 'y')));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE other(id INT, kind VARCHAR(20));
+            CREATE TABLE unrelated(id INT);
+            CREATE TABLE foobar(id INT, foo VARCHAR(255)) PARTITION BY RANGE (id);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES FROM (0) TO (10);
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (EXISTS (SELECT 1 FROM other o WHERE o.id = foobar_1.id AND o.kind IN ('x', 'y')));
+			`,
+		},
+	},
+	{
+		name: "Unchanged partition policy with an IN list that queries a view",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE other(id INT, kind VARCHAR(20));
+            CREATE VIEW other_ids AS SELECT id FROM other;
+            CREATE TABLE foobar(id INT, foo VARCHAR(255)) PARTITION BY RANGE (id);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES FROM (0) TO (10);
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (foo IN ('x', 'y') AND id IN (SELECT v.id FROM other_ids v));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE other(id INT, kind VARCHAR(20));
+            CREATE VIEW other_ids AS SELECT id FROM other;
+            CREATE TABLE unrelated(id INT);
+            CREATE TABLE foobar(id INT, foo VARCHAR(255)) PARTITION BY RANGE (id);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES FROM (0) TO (10);
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (foo IN ('x', 'y') AND id IN (SELECT v.id FROM other_ids v));
+			`,
+		},
+	},
+	{
+		name: "Adding a policy with an IN list that queries another table",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE a_other(id INT);
+            CREATE TABLE foobar(id INT, foo VARCHAR(255));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE a_other(id INT);
+            CREATE TABLE foobar(id INT, foo VARCHAR(255));
+            CREATE POLICY foobar_policy ON foobar USING (foo IN ('x', 'y') AND id IN (SELECT o.id FROM a_other o));
+			`,
+		},
+		expectedDBSchemaDDL: []string{
+			`
+            CREATE TABLE a_other(id INT);
+            CREATE TABLE foobar(id INT, foo VARCHAR(255));
+            CREATE POLICY foobar_policy ON foobar USING (` + deparsedInList + ` AND id IN (SELECT o.id FROM a_other o));
+			`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAuthzUpdate,
+		},
+	},
+	{
+		name: "Policy that queries another table and is only deparsed differently",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE a_other(id INT);
+            CREATE TABLE foobar(id INT, foo VARCHAR(255));
+            CREATE POLICY foobar_policy ON foobar USING (` + deparsedInList + ` AND id IN (SELECT o.id FROM a_other o));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE a_other(id INT);
+            CREATE TABLE foobar(id INT, foo VARCHAR(255));
+            CREATE POLICY foobar_policy ON foobar USING (foo IN ('x', 'y') AND id IN (SELECT o.id FROM a_other o));
+			`,
+		},
+		expectedDBSchemaDDL: []string{
+			`
+            CREATE TABLE a_other(id INT);
+            CREATE TABLE foobar(id INT, foo VARCHAR(255));
+            CREATE POLICY foobar_policy ON foobar USING (` + deparsedInList + ` AND id IN (SELECT o.id FROM a_other o));
+			`,
+		},
+		expectEmptyPlan: true,
+	},
 }
 
 func TestEquivalentExpressionCases(t *testing.T) {

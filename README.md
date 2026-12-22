@@ -217,9 +217,9 @@ grants on partitions, e.g., pg_partman's `inherit_privileges` or default privile
 to leave them out of the plan
 - Adding, changing, or removing a partition's own check constraints or policies. Unchanged ones are supported, except check
 constraints that depend on user-defined functions, and a change to the type of a column that one of them references
-- An `IN` list on a `varchar` column, e.g., `foo IN ('x', 'y')`, in a partial index's predicate or in a policy that also queries
-another table. Postgres stores the expression differently once it is re-created, so plan validation fails with a diff on that
-object. Compare as text instead: `foo::text IN ('x', 'y')`
+- An `IN` list on a `varchar` column, e.g., `foo IN ('x', 'y')`, in a partial index's predicate. Postgres stores the
+expression differently once it is re-created, so plan validation fails with a diff on that index. In a policy that also queries a
+view, such a list can be planned again after it is applied. Compare as text instead: `foo::text IN ('x', 'y')`
 
 # Contributing
 This project is in its early stages. We appreciate all the feature/bug requests we receive, but we have limited cycles
