@@ -616,6 +616,60 @@ var checkConstraintCases = []acceptanceTestCase{
 		},
 		expectedPlanErrorContains: "validating plan failed",
 	},
+	{
+		name: "Unchanged check constraint that Postgres deparses differently once re-created, with columns in a different order",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255),
+                bar VARCHAR(255)
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                bar VARCHAR(255),
+                foo VARCHAR(255),
+                baz INT
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+			`,
+		},
+		expectedDBSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255),
+                bar VARCHAR(255),
+                baz INT
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+			`,
+		},
+	},
+	{
+		name: "Validating a check constraint that Postgres deparses differently once re-created",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('x', 'y')) NOT VALID;
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            ALTER TABLE foobar ADD CONSTRAINT foobar_check CHECK (foo IN ('x', 'y'));
+			`,
+		},
+		expectedPlanDDL: []string{
+			`ALTER TABLE "public"."foobar" VALIDATE CONSTRAINT "foobar_check"`,
+		},
+	},
 }
 
 func TestCheckConstraintTestCases(t *testing.T) {

@@ -758,6 +758,29 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 			`,
 		},
 	},
+	{
+		name:  "Altering the roles of a policy that Postgres deparses differently once re-created",
+		roles: []string{"app_user"},
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            CREATE POLICY foobar_policy ON foobar USING (foo IN ('x', 'y'));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255)
+            );
+            CREATE POLICY foobar_policy ON foobar TO app_user USING (foo IN ('x', 'y'));
+			`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAuthzUpdate,
+		},
+	},
 }
 
 func TestPolicyCases(t *testing.T) {

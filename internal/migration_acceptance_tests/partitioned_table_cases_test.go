@@ -1621,6 +1621,44 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
 			diff.MigrationHazardTypeDeletesData,
 		},
 	},
+	{
+		name: "Partition check constraint and policy that Postgres deparses differently once re-created, with columns in a different order",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255),
+                bar VARCHAR(255)
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_check CHECK (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                bar VARCHAR(255),
+                foo VARCHAR(255),
+                baz INT
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_check CHECK (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+			`,
+		},
+		expectedDBSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                foo VARCHAR(255),
+                bar VARCHAR(255),
+                baz INT
+            ) PARTITION BY LIST (foo);
+            CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('foo_1');
+            ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_check CHECK (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+            CREATE POLICY foobar_1_policy ON foobar_1 USING (foo IN ('foo_1', 'foo_2') AND bar IN ('x', 'y'));
+			`,
+		},
+	},
 }
 
 func TestPartitionedTableTestCases(t *testing.T) {

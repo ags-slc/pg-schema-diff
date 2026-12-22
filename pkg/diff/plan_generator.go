@@ -12,8 +12,6 @@ import (
 
 	"github.com/ags-slc/pg-schema-diff/internal/schema"
 	externalschema "github.com/ags-slc/pg-schema-diff/pkg/schema"
-	"github.com/google/go-cmp/cmp"
-	"github.com/google/go-cmp/cmp/cmpopts"
 	_ "github.com/jackc/pgx/v4/stdlib"
 	"github.com/kr/pretty"
 
@@ -263,7 +261,7 @@ func assertValidPlan(ctx context.Context,
 
 	return assertMigratedSchemaMatchesTarget(
 		migratedSchema,
-		withRebuiltExpressionsOfUntouchedObjects(currentSchema, rebuiltSchema, newSchema),
+		withRebuiltUntouchedExpressions(currentSchema, rebuiltSchema, newSchema),
 		planOptions,
 	)
 }
@@ -293,12 +291,12 @@ func setSchemaForEmptyDatabase(ctx context.Context, emptyDb *tempdb.Database, ta
 		return fmt.Errorf("getting schema from empty database: %w", err)
 	}
 
-	// A partition cannot be added with check constraints or policies of its own, so create them once the rest of
-	// the schema exists. They must be present: a migration can conflict with them, e.g., by altering the type of a
-	// column that a policy references.
 	// Privileges are not validated: the roles they reference might not exist on the temporary database's server.
 	targetSchema = clearTablePrivileges(targetSchema)
 
+	// A partition cannot be added with check constraints or policies of its own, so create them once the rest of
+	// the schema exists. They must be present: a migration can conflict with them, e.g., by altering the type of a
+	// column that a policy references.
 	statements, err := generateMigrationStatements(startingSchema, withoutPartitionCheckConstraintsAndPolicies(targetSchema), &planOptions{})
 	if err != nil {
 		return fmt.Errorf("building schema diff: %w", err)
@@ -330,16 +328,18 @@ func withCurrentPartitionPrivileges(oldSchema, newSchema schema.Schema) schema.S
 	})
 }
 
-// withRebuiltExpressionsOfUntouchedObjects returns a copy of targetSchema in which every check constraint and policy
-// that the plan leaves untouched has the expressions it has in rebuiltSchema, the current schema as re-created in the
-// temporary database.
+// withRebuiltUntouchedExpressions returns a copy of targetSchema in which every check constraint and policy expression
+// that the plan leaves untouched is as it is in rebuiltSchema, the current schema as re-created in the temporary
+// database.
 //
 // Postgres does not always deparse a re-created expression the way it deparsed the original. An IN list on a varchar
 // column, for example, deparses as an array cast to text[] the first time and as an array of casts once re-created.
-// So an untouched object in the migrated database can differ from the target schema only because validation re-created
-// it. An object is untouched if it is the same in the current and target schemas and no column it references changes
-// type or collation. Objects the plan adds or changes are compared as the target schema declares them.
-func withRebuiltExpressionsOfUntouchedObjects(currentSchema, rebuiltSchema, targetSchema schema.Schema) schema.Schema {
+// So an untouched expression in the migrated database can differ from the target schema only because validation
+// re-created it. An expression is untouched if it is the same in the current and target schemas, the plan does not
+// re-create its check constraint or policy, and no column it references changes type or collation. The rest of the
+// object can still change, e.g., by validating a check constraint or altering the roles of a policy. Expressions the
+// plan adds or changes are compared as the target schema declares them.
+func withRebuiltUntouchedExpressions(currentSchema, rebuiltSchema, targetSchema schema.Schema) schema.Schema {
 	currentTablesByName := buildSchemaObjByNameMap(currentSchema.Tables)
 	rebuiltTablesByName := buildSchemaObjByNameMap(rebuiltSchema.Tables)
 	return mapTables(targetSchema, func(t schema.Table) schema.Table {
@@ -369,7 +369,8 @@ func withRebuiltExpressionsOfUntouchedObjects(currentSchema, rebuiltSchema, targ
 		for i, con := range t.CheckConstraints {
 			currentCon, isCurrent := currentChecksByName[con.Name]
 			rebuiltCon, isRebuilt := rebuiltChecksByName[con.Name]
-			if isCurrent && isRebuilt && cmp.Equal(currentCon, con, cmpopts.EquateEmpty()) && !referencesRetypedColumn(con.KeyColumns) {
+			isRecreated := currentCon.IsInheritable != con.IsInheritable || (currentCon.IsValid && !con.IsValid)
+			if isCurrent && isRebuilt && !isRecreated && currentCon.Expression == con.Expression && !referencesRetypedColumn(con.KeyColumns) {
 				con.Expression = rebuiltCon.Expression
 			}
 			checks[i] = con
@@ -382,9 +383,14 @@ func withRebuiltExpressionsOfUntouchedObjects(currentSchema, rebuiltSchema, targ
 		for i, policy := range t.Policies {
 			currentPolicy, isCurrent := currentPoliciesByName[policy.EscapedName]
 			rebuiltPolicy, isRebuilt := rebuiltPoliciesByName[policy.EscapedName]
-			if isCurrent && isRebuilt && cmp.Equal(currentPolicy, policy, cmpopts.EquateEmpty()) && !referencesRetypedColumn(policy.Columns) {
-				policy.UsingExpression = rebuiltPolicy.UsingExpression
-				policy.CheckExpression = rebuiltPolicy.CheckExpression
+			isRecreated := currentPolicy.IsPermissive != policy.IsPermissive || currentPolicy.Cmd != policy.Cmd
+			if isCurrent && isRebuilt && !isRecreated && !referencesRetypedColumn(policy.Columns) {
+				if currentPolicy.UsingExpression == policy.UsingExpression {
+					policy.UsingExpression = rebuiltPolicy.UsingExpression
+				}
+				if currentPolicy.CheckExpression == policy.CheckExpression {
+					policy.CheckExpression = rebuiltPolicy.CheckExpression
+				}
 			}
 			policies[i] = policy
 		}
