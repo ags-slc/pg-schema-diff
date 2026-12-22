@@ -6,11 +6,14 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/ags-slc/pg-schema-diff/internal/schema"
 	externalschema "github.com/ags-slc/pg-schema-diff/pkg/schema"
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	_ "github.com/jackc/pgx/v4/stdlib"
 	"github.com/kr/pretty"
 
@@ -244,6 +247,10 @@ func assertValidPlan(ctx context.Context,
 	if err := setSchemaForEmptyDatabase(ctx, tempDb, currentSchema, planOptions); err != nil {
 		return fmt.Errorf("inserting schema in temporary database: %w", err)
 	}
+	rebuiltSchema, err := schemaFromTempDb(ctx, tempDb, planOptions)
+	if err != nil {
+		return fmt.Errorf("fetching schema from temporary database: %w", err)
+	}
 
 	if err := executeStatementsIgnoreTimeouts(ctx, tempDb.ConnPool, plan.Statements); err != nil {
 		return fmt.Errorf("running migration plan: %w", err)
@@ -254,12 +261,9 @@ func assertValidPlan(ctx context.Context,
 		return fmt.Errorf("fetching schema from migrated database: %w", err)
 	}
 
-	// The plan has already refused any change to a partition's own check constraints and policies. Leave them out of the
-	// comparison, because Postgres can deparse a re-created expression differently than the original, e.g., an IN list
-	// on a varchar column.
 	return assertMigratedSchemaMatchesTarget(
-		withoutPartitionCheckConstraintsAndPolicies(migratedSchema),
-		withoutPartitionCheckConstraintsAndPolicies(newSchema),
+		migratedSchema,
+		withRebuiltExpressionsOfUntouchedObjects(currentSchema, rebuiltSchema, newSchema),
 		planOptions,
 	)
 }
@@ -322,6 +326,69 @@ func withCurrentPartitionPrivileges(oldSchema, newSchema schema.Schema) schema.S
 		if t.IsPartition() {
 			t.Privileges = oldTablesByName[t.GetName()].Privileges
 		}
+		return t
+	})
+}
+
+// withRebuiltExpressionsOfUntouchedObjects returns a copy of targetSchema in which every check constraint and policy
+// that the plan leaves untouched has the expressions it has in rebuiltSchema, the current schema as re-created in the
+// temporary database.
+//
+// Postgres does not always deparse a re-created expression the way it deparsed the original. An IN list on a varchar
+// column, for example, deparses as an array cast to text[] the first time and as an array of casts once re-created.
+// So an untouched object in the migrated database can differ from the target schema only because validation re-created
+// it. An object is untouched if it is the same in the current and target schemas and no column it references changes
+// type or collation. Objects the plan adds or changes are compared as the target schema declares them.
+func withRebuiltExpressionsOfUntouchedObjects(currentSchema, rebuiltSchema, targetSchema schema.Schema) schema.Schema {
+	currentTablesByName := buildSchemaObjByNameMap(currentSchema.Tables)
+	rebuiltTablesByName := buildSchemaObjByNameMap(rebuiltSchema.Tables)
+	return mapTables(targetSchema, func(t schema.Table) schema.Table {
+		currentTable, ok := currentTablesByName[t.GetName()]
+		if !ok {
+			return t
+		}
+		rebuiltTable, ok := rebuiltTablesByName[t.GetName()]
+		if !ok {
+			return t
+		}
+		retypedColumns := make(map[string]bool)
+		currentColumnsByName := buildSchemaObjByNameMap(currentTable.Columns)
+		for _, col := range t.Columns {
+			if currentCol, ok := currentColumnsByName[col.Name]; ok &&
+				(currentCol.Type != col.Type || currentCol.Collation != col.Collation) {
+				retypedColumns[col.Name] = true
+			}
+		}
+		referencesRetypedColumn := func(columns []string) bool {
+			return slices.ContainsFunc(columns, func(c string) bool { return retypedColumns[c] })
+		}
+
+		currentChecksByName := buildSchemaObjByNameMap(currentTable.CheckConstraints)
+		rebuiltChecksByName := buildSchemaObjByNameMap(rebuiltTable.CheckConstraints)
+		checks := make([]schema.CheckConstraint, len(t.CheckConstraints))
+		for i, con := range t.CheckConstraints {
+			currentCon, isCurrent := currentChecksByName[con.Name]
+			rebuiltCon, isRebuilt := rebuiltChecksByName[con.Name]
+			if isCurrent && isRebuilt && cmp.Equal(currentCon, con, cmpopts.EquateEmpty()) && !referencesRetypedColumn(con.KeyColumns) {
+				con.Expression = rebuiltCon.Expression
+			}
+			checks[i] = con
+		}
+		t.CheckConstraints = checks
+
+		currentPoliciesByName := buildSchemaObjByNameMap(currentTable.Policies)
+		rebuiltPoliciesByName := buildSchemaObjByNameMap(rebuiltTable.Policies)
+		policies := make([]schema.Policy, len(t.Policies))
+		for i, policy := range t.Policies {
+			currentPolicy, isCurrent := currentPoliciesByName[policy.EscapedName]
+			rebuiltPolicy, isRebuilt := rebuiltPoliciesByName[policy.EscapedName]
+			if isCurrent && isRebuilt && cmp.Equal(currentPolicy, policy, cmpopts.EquateEmpty()) && !referencesRetypedColumn(policy.Columns) {
+				policy.UsingExpression = rebuiltPolicy.UsingExpression
+				policy.CheckExpression = rebuiltPolicy.CheckExpression
+			}
+			policies[i] = policy
+		}
+		t.Policies = policies
 		return t
 	})
 }

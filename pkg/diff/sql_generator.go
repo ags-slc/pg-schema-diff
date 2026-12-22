@@ -1088,6 +1088,15 @@ func (t *tableSQLVertexGenerator) alterPartition(diff tableDiff) ([]Statement, e
 		if colDiff.old.Type == colDiff.new.Type && colDiff.old.Collation == colDiff.new.Collation {
 			continue
 		}
+		for _, con := range diff.new.CheckConstraints {
+			// Postgres rewrites the stored expression of a check constraint when the type of a column it references
+			// changes, so the partition would no longer match the target schema. On a table that is not a partition,
+			// the constraint would be dropped and re-added around the alter instead.
+			if slices.Contains(con.KeyColumns, colDiff.new.Name) {
+				return nil, fmt.Errorf("altering the type of column %s, which check constraint %s on a partition references: %w",
+					colDiff.new.Name, schema.EscapeIdentifier(con.Name), ErrNotImplemented)
+			}
+		}
 		for _, policy := range diff.new.Policies {
 			// Postgres refuses to alter the type of a column that a policy references. The policy would have to be
 			// dropped and re-created around the parent's alter.

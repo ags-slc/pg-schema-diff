@@ -736,6 +736,28 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 			diff.MigrationHazardTypeAuthzUpdate,
 		},
 	},
+	{
+		name: "Unchanged policy that Postgres deparses differently once re-created",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            );
+            CREATE POLICY foobar_policy ON foobar USING (foo IN ('x', 'y'));
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255),
+                bar TEXT
+            );
+            CREATE POLICY foobar_policy ON foobar USING (foo IN ('x', 'y'));
+			`,
+		},
+	},
 }
 
 func TestPolicyCases(t *testing.T) {

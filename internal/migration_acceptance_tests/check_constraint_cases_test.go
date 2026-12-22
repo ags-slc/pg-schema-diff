@@ -551,6 +551,71 @@ var checkConstraintCases = []acceptanceTestCase{
 			`,
 		},
 	},
+	{
+		name: "Unchanged check constraint that Postgres deparses differently once re-created",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255),
+                CONSTRAINT foo_check CHECK (foo IN ('x', 'y'))
+            );
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255),
+                bar TEXT,
+                CONSTRAINT foo_check CHECK (foo IN ('x', 'y'))
+            );
+			`,
+		},
+	},
+	{
+		name: "Adding a check constraint that Postgres deparses differently once re-created fails validation",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255)
+            );
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255),
+                CONSTRAINT foo_check CHECK (foo IN ('x', 'y'))
+            );
+			`,
+		},
+		expectedPlanErrorContains: "validating plan failed",
+	},
+	{
+		name: "Altering the type of a column under a check constraint that Postgres deparses differently once re-created fails validation",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(255),
+                CONSTRAINT foo_check CHECK (foo IN ('x', 'y'))
+            );
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(
+                id INT,
+                foo VARCHAR(10),
+                CONSTRAINT foo_check CHECK (foo IN ('x', 'y'))
+            );
+			`,
+		},
+		expectedPlanErrorContains: "validating plan failed",
+	},
 }
 
 func TestCheckConstraintTestCases(t *testing.T) {

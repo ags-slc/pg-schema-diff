@@ -1302,7 +1302,7 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
 		expectedPlanErrorContains: "altering the type of column id",
 	},
 	{
-		name: "Altering the type of a column that a partition's check constraint references",
+		name: "Altering the type of a column that a partition's check constraint references errors",
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -1323,10 +1323,8 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
             ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_id_check CHECK (id > 0);
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
-			diff.MigrationHazardTypeImpactsDatabasePerformance,
-		},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: "altering the type of column id",
 	},
 	{
 		name: "Unchanged check constraint that depends on a UDF on a partition errors",
